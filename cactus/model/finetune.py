@@ -1,4 +1,5 @@
 import concurrent.futures
+import functools
 import json
 import os
 
@@ -14,7 +15,7 @@ if sys.platform == "darwin":
 import numpy as np
 
 from .tokenizer import (
-    get_tokenizer, BOS_ID, EOS_ID, PAD_ID,
+    get_tokenizer, encode_pieces, BOS_ID, EOS_ID, PAD_ID,
     IM_START, IM_END, THINK_START, THINK_END,
     TOOLS_START, TOOLS_END, TOOL_CALL_START, TOOL_CALL_END,
 )
@@ -196,24 +197,32 @@ def generate_main(args):
         raise SystemExit("pass --tools <schemas.json> or --augment <data.jsonl>")
 
 
+@functools.lru_cache(maxsize=4096)
+def _render(system, tools_json, answers_json):
+    from ..agent import runtime
+    return runtime.render(system, tools_json, answers_json)
+
+
 def render_example(example):
     tools = example.get("tools", [])
     tools_json = tools if isinstance(tools, str) else json.dumps(tools, separators=(",", ":"), ensure_ascii=False)
     answers = example.get("answers", example.get("function_calls", []))
     answers_json = answers if isinstance(answers, str) else json.dumps(answers, separators=(",", ":"), ensure_ascii=False)
+    rendered = _render((example.get("system") or "").strip(), tools_json, answers_json)
+    head = IM_START + "system\n" + rendered["system"] + IM_END + "\n" if rendered["system"] else ""
+    head += IM_START + "user"
+    if rendered["tools"]:
+        head += "\n" + TOOLS_START + rendered["tools"] + TOOLS_END
+    turn = "\n" + example["query"] + IM_END + "\n" + IM_START + "assistant\n"
     reasoning = (example.get("reasoning") or "").strip()
-    system = (example.get("system") or "").strip()
-    prefix = IM_START + "system\n" + system + IM_END + "\n" if system else ""
-    prompt = (prefix + IM_START + "user\n" + TOOLS_START + tools_json + TOOLS_END + "\n"
-              + example["query"] + IM_END + "\n" + IM_START + "assistant\n")
     think = THINK_START + "\n" + reasoning + "\n" + THINK_END + "\n" if reasoning else ""
-    target = think + TOOL_CALL_START + answers_json + TOOL_CALL_END + IM_END
-    return prompt, target
+    target = think + TOOL_CALL_START + rendered["calls"] + TOOL_CALL_END + IM_END
+    return (head, turn), target, rendered["valid"]
 
 
 def _encode(tokenizer, example, max_len):
-    prompt, target = render_example(example)
-    prompt_ids = tokenizer.encode(prompt)
+    pieces, target, _ = render_example(example)
+    prompt_ids = encode_pieces(tokenizer, pieces)
     target_ids = tokenizer.encode(target)
     ids = [BOS_ID] + prompt_ids + target_ids + [EOS_ID]
     mask = [0.0] * (1 + len(prompt_ids)) + [1.0] * (len(target_ids) + 1)
@@ -250,7 +259,7 @@ def from_chat(example):
 
 
 def read_examples(path, report=False):
-    skipped = 0
+    skipped = invalid = 0
     with open(path, encoding="utf-8") as handle:
         for line in handle:
             line = line.strip()
@@ -262,16 +271,21 @@ def read_examples(path, report=False):
             if example is None:
                 skipped += 1
                 continue
+            if not render_example(example)[2]:
+                invalid += 1
+                continue
             yield example
     if skipped and report:
         print(f"  skipped {skipped} line(s) that are neither query/answers nor single-turn chat format")
+    if invalid and report:
+        print(f"  skipped {invalid} example(s) whose answers do not match their tools' schemas")
 
 
 def fit_max_len(path, tokenizer, cap):
     longest = 0
     for example in read_examples(path):
-        prompt, target = render_example(example)
-        longest = max(longest, len(tokenizer.encode(prompt)) + len(tokenizer.encode(target)) + 2)
+        pieces, target, _ = render_example(example)
+        longest = max(longest, len(encode_pieces(tokenizer, pieces)) + len(tokenizer.encode(target)) + 2)
     bucket = 128
     while bucket < min(longest, cap):
         bucket *= 2
@@ -288,7 +302,7 @@ def load_jsonl(path, tokenizer, max_len):
 
 
 def rung(params, config, layers):
-    from .architecture import ladder_config, ladder_slice
+    from .config import ladder_config, ladder_slice
 
     fields = dict(config.__dict__)
     fields.update(ladder_depths=(), ladder_sample=False, ladder_widths=())
@@ -372,12 +386,10 @@ def _score_quantised(model, params, lora, scale, tokenizer, data_path, n_val, rn
     merged = cq_ste_params(merge_lora(params, lora, scale), WEIGHT_BITS)
     correct = 0
     for example in held:
-        prompt, _ = render_example({**example, "answers": []})
-        text = generate(model, merged, tokenizer, prompt, max_new_tokens=96,
+        pieces, target, _ = render_example(example)
+        text = generate(model, merged, tokenizer, pieces, max_new_tokens=96,
                         temperature=0.0, stream=False)
-        want = _calls_of(TOOL_CALL_START + json.dumps(
-            example.get("answers", []), separators=(",", ":")) + TOOL_CALL_END)
-        correct += _calls_of(text) == want
+        correct += _calls_of(text) == _calls_of(target)
     return correct, len(held)
 
 

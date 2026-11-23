@@ -75,7 +75,6 @@ def main():
             e['arithmetic_reference'] = arithmetic
             checks.append({'tokens': t, **e})
         if experts:
-            # Down projection receives one distinct activation for every selected expert.
             x = rng.normal(0, .25, (2, len(experts), op._k)).astype(np.float32)
             indices = mx.array(np.tile(experts, (2, 1)), dtype=mx.uint32)
             output = op.matmul(mx.array(x), indices, expert_rows=n)[..., mx.array(sample)]

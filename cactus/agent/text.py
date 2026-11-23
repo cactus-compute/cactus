@@ -5,12 +5,14 @@ import json
 import os
 import warnings
 
+from pydantic_core import to_jsonable_python
+
 from .._telemetry import track as _track
 from . import runtime
 from .runtime import synchronized
-from .tools import build_schema, pydantic_schema, _is_pydantic_model
+from .tools import error_text, tool_spec
 from .grounding import (
-    _jsonable, _source_years,
+    _source_years,
     _with_date_fact, _annotate_ungrounded, _validate_extraction,
     _ungrounded_paths, _grounded_number_paths,
 )
@@ -76,6 +78,7 @@ class Cactus:
     def __init__(self, tools=None, system=None, weights=None, tool_index_path=None, buffer_size=65536,
                  auto_date=True, generation=None, stateless=False):
         self._functions = {}
+        self._history = []
         self._stateless = bool(stateless)
         self._turns = 0
         self._weights = os.fspath(weights) if weights is not None else None
@@ -132,23 +135,21 @@ class Cactus:
             return
         if lib.cactus_init(self._system, self._tools_json, self._tool_index_path) < 0:
             runtime._active.pop(generation, None)
-            raise RuntimeError("cactus_init failed")
+            raise RuntimeError(lib.cactus_last_error().decode("utf-8", "replace") or "cactus_init failed")
         runtime._active[generation] = self
-        self._seen_years = set()
+        for replay in self._history:
+            replay(lib)
 
     def _resolve(self, tools):
         schemas = []
         for entry in tools or []:
-            if _is_pydantic_model(entry):
-                schema = pydantic_schema(entry)
-                self._functions[schema["name"]] = entry
-                schemas.append(schema)
-            elif callable(entry):
-                schema = getattr(entry, "_cactus_tool", None) or build_schema(entry)
-                self._functions[schema["name"]] = entry
-                schemas.append(schema)
-            elif isinstance(entry, dict):
+            if isinstance(entry, dict):
                 schemas.append(entry)
+            elif callable(entry):
+                schema, call = tool_spec(entry)
+                schema = getattr(entry, "_cactus_tool", schema)
+                self._functions[schema["name"]] = call
+                schemas.append(schema)
         return schemas
 
     def _track_props(self):
@@ -187,13 +188,16 @@ class Cactus:
         else:
             lib = runtime._lib(self._generation)
             audio = (None, 0)
-            rc = lib.cactus_complete(
-                text.encode("utf-8"), *audio, int(max_new_tokens), self._buffer,
-                len(self._buffer))
+            encoded = text.encode("utf-8")
+            rc = lib.cactus_complete(encoded, *audio, int(max_new_tokens), self._buffer,
+                                     len(self._buffer))
             if rc < 0:
                 detail = self._buffer.value.decode("utf-8", "replace")
                 raise RuntimeError(detail or f"cactus_complete failed (code {rc})")
             raw = self._buffer.value.decode("utf-8")
+            buffer = self._buffer
+            self._history.append(lambda lib: lib.cactus_complete(
+                encoded, None, 0, int(max_new_tokens), buffer, len(buffer)))
         return self._response(raw, text, ground)
 
     def _complete_audio(self, audio, max_new_tokens, language, keywords, word_timestamps):
@@ -215,6 +219,13 @@ class Cactus:
             if code < 0:
                 raise RuntimeError(lib.cactus_last_error().decode("utf-8", "replace"))
             raw = self._buffer.value.decode("utf-8")
+            buffer, timestamps = self._buffer, int(bool(word_timestamps))
+
+            def replay(lib):
+                Whistle()._bind()
+                lib.cactus_set_audio(language, keywords, timestamps)
+                lib.cactus_complete(None, samples, count, int(max_new_tokens), buffer, len(buffer))
+            self._history.append(replay)
         response = json.loads(raw)
         heard = response.get("audio_text", "")
         self._seen_years |= _source_years(heard)
@@ -257,10 +268,15 @@ class Cactus:
         self._count_query()
         response = self._complete(query, max_new_tokens)
         executed = []
+        attempted = set()
         for _ in range(max_steps):
             calls = response.get("function_calls") or []
             if response.get("type") != "call" or not calls:
                 break
+            signatures = {json.dumps(call, sort_keys=True, default=str) for call in calls}
+            if signatures <= attempted:
+                break
+            attempted |= signatures
             ungrounded = _ungrounded_paths(response)
             results = []
             for call in calls:
@@ -274,16 +290,16 @@ class Cactus:
                 if strict and fabricated:
                     results.append({"error": "ungrounded " + ", ".join(fabricated)})
                     continue
-                fn = self._functions.get(call.get("name"))
-                if fn is None:
+                run_tool = self._functions.get(call.get("name"))
+                if run_tool is None:
                     results.append({"error": "unknown tool: " + name})
                     continue
                 try:
-                    results.append(fn(**(call.get("arguments") or {})))
+                    results.append(run_tool(call.get("arguments") or {}))
                 except Exception as exc:
-                    results.append({"error": str(exc)})
+                    results.append({"error": error_text(exc)})
             executed.extend(results)
-            response = self._complete(json.dumps(results, default=_jsonable),
+            response = self._complete(json.dumps(to_jsonable_python(results, fallback=str)),
                                       max_new_tokens, ground=False)
         response["results"] = executed
         return response
@@ -296,6 +312,7 @@ class Cactus:
 
     @synchronized
     def reset(self):
+        self._history = []
         self._bind()
         self._turns = 0
         if self._worker is not None:
@@ -363,4 +380,5 @@ def extract(text: str, schema: type | dict, system: str | None = None,
     arguments = calls[0].get("arguments") or {}
     if strict:
         _validate_extraction(text, schema, arguments, response, facts)
-    return schema(**arguments) if _is_pydantic_model(schema) else arguments
+    validate = agent._functions.get(calls[0].get("name"))
+    return validate(arguments) if validate else arguments

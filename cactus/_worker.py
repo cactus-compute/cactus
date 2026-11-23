@@ -74,7 +74,7 @@ def _child():
         index = index.encode("utf-8") if index else None
         prefix = lib.cactus_init(system, tools, index)
         if prefix < 0:
-            raise RuntimeError(f"cactus_init failed (code {prefix})")
+            raise RuntimeError(lib.cactus_last_error().decode("utf-8", "replace") or f"cactus_init failed (code {prefix})")
         output = ctypes.create_string_buffer(int(config["buffer_size"]))
         _write_message(protocol, {"status": "ready", "prefix_tokens": prefix})
         while True:

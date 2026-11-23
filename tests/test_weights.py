@@ -60,8 +60,6 @@ class _WorkerStub:
 
 @pytest.fixture
 def engine(monkeypatch, tmp_path):
-    import cactus
-
     calls = []
     stubs = {2: _Stub(calls), 3: _Stub(calls)}
     monkeypatch.setattr(runtime, "_lib", lambda generation=3: stubs[generation])
@@ -220,7 +218,6 @@ def test_two_finetunes_use_independent_workers(engine, tuned, tmp_path):
 
 def test_extraction_rejects_fabricated_temporal_year():
     import datetime
-    import cactus
     import pydantic
 
     class Invoice(pydantic.BaseModel):

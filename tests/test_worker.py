@@ -40,6 +40,10 @@ int cactus_load(const unsigned char* data, unsigned long long size) {
     return 0;
 }
 
+int cactus_render(const char* system, const char* tools, const char* calls, char* out, int capacity) {
+    return -1;
+}
+
 int cactus_init(const char* system, const char* tools, const char* index) {
     (void)system;
     (void)tools;

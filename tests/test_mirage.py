@@ -1,4 +1,3 @@
-import ctypes
 import json
 
 import pytest

@@ -85,7 +85,7 @@ def token_pieces(sp, tokens):
 
 def read_audio(path):
     import wave
-    from ..agent.whistle import _read_wav
+    from ..agent.audio import _read_wav
     try:
         return np.asarray(_read_wav(path), np.float32)
     except wave.Error:
@@ -234,7 +234,7 @@ def _score_quantised(model, params, cfg, tokenizer, lora, scale, rows, clips, ba
 
 
 def rung(params, cfg, layers):
-    from .architecture import ladder_config, ladder_slice
+    from .config import ladder_config, ladder_slice
 
     if not layers or layers == cfg.dec_layers:
         return params, cfg

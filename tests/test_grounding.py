@@ -1,7 +1,7 @@
 from cactus.agent import grounding, runtime
 import datetime
 import json
-from typing import List
+from typing import List, Set
 
 import pydantic
 import pytest
@@ -32,8 +32,6 @@ class _Stub:
 
 @pytest.fixture
 def stub(monkeypatch, tmp_path):
-    import cactus
-
     engine = _Stub()
     base = tmp_path / "needle3.cact"
     base.write_bytes((0x05E12A84).to_bytes(4, "little") + b"base weights")
@@ -432,8 +430,6 @@ def test_extract_accepts_a_date_followed_by_a_time(stub):
     ("due Sep. 2025", {2025}),
 ])
 def test_an_abbreviated_month_with_a_period_still_gives_its_year(text, expected):
-    import cactus
-
     assert grounding._source_years(text) == expected
 
 
@@ -465,3 +461,27 @@ def test_complete_checks_dates_inside_a_nested_model_argument(stub):
     response = agent.complete("Ship the Acme order, invoice due on 5th September 2031")
 
     assert response["validation"]["ungrounded"] == ["ship.shipment.invoice.due_date"]
+
+
+def test_run_validates_arguments_and_returns_invalid_calls_to_the_model(stub):
+    import cactus
+
+    received = []
+
+    @cactus.tool
+    def tag(tags: Set[str], level: int):
+        """Tag a note."""
+        received.append((tags, level))
+        return {"tags": tags, "level": level}
+
+    stub.envelopes = [{"type": "call", "confidence": 0.9, "function_calls": [
+                          {"name": "tag", "arguments": {"tags": ["b", "a", "b"], "level": "3"}},
+                          {"name": "tag", "arguments": {"tags": [], "level": "high"}}]},
+                      {"type": "respond", "function_calls": []}]
+    response = cactus.Needle(tools=[tag]).run("tag it b and a at level 3")
+
+    assert received == [({"a", "b"}, 3)]
+    fed_back = json.loads(stub.calls[-1][1])
+    assert sorted(fed_back[0]["tags"]) == ["a", "b"] and fed_back[0]["level"] == 3
+    assert fed_back[1] == {"error": "level: Input should be a valid integer, unable to parse string as an integer"}
+    assert response["results"][1] == fed_back[1]

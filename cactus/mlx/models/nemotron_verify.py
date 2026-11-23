@@ -35,8 +35,6 @@ def mamba_verify(layer, x, conv_state, state, snapshots=True):
 def moe_verify(layer, x):
     m = layer.mixer
     normalized = layer.norm(x)
-    # The native BF16 router switches GEMV/GEMM arithmetic with token count.
-    # Keep its one-token arithmetic so a verification block selects the same experts.
     selected = [m.gate(normalized[:, i:i + 1]) for i in range(x.shape[1])]
     indices = mx.concatenate([s[0] for s in selected], axis=1)
     scores = mx.concatenate([s[1] for s in selected], axis=1)
@@ -58,8 +56,6 @@ def attention_verify(layer, x, cache):
     keys = m.k_proj(normalized).reshape(batch, length, m.num_key_value_heads, -1).transpose(0, 2, 1, 3)
     values = m.v_proj(normalized).reshape(batch, length, m.num_key_value_heads, -1).transpose(0, 2, 1, 3)
     outputs = []
-    # Preserve the native single-query attention reduction and causal prefix.
-    # The expensive CQ projections still process the complete verification block.
     for i in range(length):
         k, v = cache.update_and_fetch(keys[:, :, i:i + 1], values[:, :, i:i + 1])
         outputs.append(scaled_dot_product_attention(queries[:, :, i:i + 1], k, v,

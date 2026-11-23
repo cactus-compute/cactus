@@ -4,14 +4,13 @@ import sys
 
 import jax
 import jax.numpy as jnp
-import numpy as np
 
-from .tokenizer import get_tokenizer, BOS_ID, EOS_ID, PAD_ID
-from .architecture import SimpleAttentionNetwork, TransformerConfig
+from .tokenizer import get_tokenizer, encode_pieces, BOS_ID, EOS_ID, PAD_ID
+from .architecture import SimpleAttentionNetwork
 from .checkpoints import read_checkpoint
+from .config import TransformerConfig
 
 CHECKPOINT_FORMAT_VERSION = 2
-BUF_BUCKET = 128
 _decode_fn_cache = {}
 
 
@@ -51,17 +50,9 @@ def _get_decode_fn(model, buf_len):
     return _decode_fn_cache[key]
 
 
-def _step_stats(step_logits):
-    logp = jax.nn.log_softmax(step_logits.astype(jnp.float32), axis=-1)
-    p = jnp.exp(logp)
-    chosen = jnp.max(p, axis=-1)
-    entropy = -jnp.sum(p * logp, axis=-1)
-    return np.asarray(chosen), np.asarray(entropy)
-
-
-def generate(model, params, tokenizer, prompt, max_new_tokens=256, temperature=0.0,
+def generate(model, params, tokenizer, pieces, max_new_tokens=256, temperature=0.0,
              seed=0, stream=True):
-    prompt_ids = [BOS_ID] + tokenizer.encode(prompt)
+    prompt_ids = [BOS_ID] + encode_pieces(tokenizer, pieces)
     buf_len = min(model.config.max_seq_len, len(prompt_ids) + max_new_tokens)
     if len(prompt_ids) >= buf_len:
         raise ValueError(f"Prompt ({len(prompt_ids)} tokens) does not fit in max_seq_len={model.config.max_seq_len}")
@@ -99,10 +90,10 @@ def generate(model, params, tokenizer, prompt, max_new_tokens=256, temperature=0
 
 def build_prompt(query, tools=None):
     if not tools:
-        return query
+        return (query,)
     from .finetune import render_example
-    prompt, _ = render_example({"query": query, "tools": tools})
-    return prompt
+    pieces, _, _ = render_example({"query": query, "tools": tools})
+    return pieces
 
 
 def main(args):
@@ -110,13 +101,14 @@ def main(args):
     model = SimpleAttentionNetwork(config)
     tokenizer = get_tokenizer(config.vocab_size)
 
-    prompt = args.query or "The most surprising thing about"
+    tools = None
     if getattr(args, "tools", None):
         with open(args.tools, encoding="utf-8") as handle:
-            prompt = build_prompt(prompt, json.load(handle))
-    print(f"prompt: {prompt!r}")
+            tools = json.load(handle)
+    pieces = build_prompt(args.query or "The most surprising thing about", tools)
+    print(f"prompt: {''.join(pieces)!r}")
     generate(
-        model, params, tokenizer, prompt,
+        model, params, tokenizer, pieces,
         max_new_tokens=args.max_len,
         temperature=args.temperature,
         seed=args.seed,

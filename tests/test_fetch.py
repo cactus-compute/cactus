@@ -4,8 +4,6 @@ import sys
 import pytest
 
 def test_lib_path_env_override(tmp_path, monkeypatch):
-    import cactus
-
     fake = tmp_path / "libcactus.dylib"
     fake.write_bytes(b"x")
     monkeypatch.setenv("CACTUS_LIB_PATH", str(fake))
@@ -13,7 +11,6 @@ def test_lib_path_env_override(tmp_path, monkeypatch):
 
 
 def test_legacy_generation_is_rejected_before_loading(monkeypatch):
-    import cactus
     monkeypatch.setenv("CACTUS_LIB_PATH", "/tmp/legacy.so")
     with pytest.raises(ValueError, match="legacy branch"):
         runtime._library_path(2)
@@ -288,7 +285,6 @@ def test_other_libc_tag_swaps_families(monkeypatch):
 
 def test_engine_load_falls_back_to_the_other_libc(monkeypatch, tmp_path):
     import ctypes
-    import cactus
     from cactus.agent import fetch
 
     good = tmp_path / "musl" / "libcactus.so"

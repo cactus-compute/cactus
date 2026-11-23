@@ -1,6 +1,5 @@
 from dataclasses import dataclass
 
-import numpy as np
 import jax
 import jax.numpy as jnp
 
@@ -200,118 +199,6 @@ def ladder_layer_ranks(spec):
     for rank, layer in enumerate(order):
         ranks[layer] = rank
     return tuple(ranks)
-
-
-def ladder_row_keep(config, exit_depth=None):
-    if exit_depth is None:
-        return None
-    ranks = jnp.asarray(ladder_layer_ranks(config), jnp.int32)
-    return jnp.concatenate([jnp.ones((1,), jnp.float32),
-                            (ranks < exit_depth).astype(jnp.float32)])
-
-
-def width_config(config, w):
-    assert 2 * w == config.d_model
-    assert config.d_model & (config.d_model - 1) == 0
-    assert config.num_heads % 2 == 0
-    assert _hada_blocks(w)[1] == _hada_blocks(config.d_model)[1]
-    orders, heads, _ = engram_geometry(config)
-    if config.engram_layers:
-        assert heads % 2 == 0
-    fields = dict(config.__dict__)
-    fields.update(
-        d_model=w,
-        num_heads=config.num_heads // 2,
-        engram_seed_heads=getattr(config, "engram_seed_heads", 0) or heads,
-        ladder_depths=(),
-        ladder_sample=False,
-        ladder_widths=(),
-    )
-    return TransformerConfig(**fields)
-
-
-def _parameter_path(path):
-    """Return a stable parameter path through optional Flax metadata nodes."""
-    parts = []
-    for entry in path:
-        if hasattr(entry, "key"):
-            parts.append(str(entry.key))
-        elif getattr(entry, "name", None) == "value":
-            continue
-        elif hasattr(entry, "idx"):
-            parts.append(str(entry.idx))
-        else:
-            parts.append(str(entry))
-    return "/".join(parts)
-
-
-def width_slice(params, config, w):
-    D = config.d_model
-    orders, heads, sub_dim = engram_geometry(config)
-    nh = config.num_heads // 2
-    qk_hd, v_hd = head_dims(config)
-    q_cols, o_rows = nh * qk_hd, nh * v_hd
-    ba_c = _hada_blocks(1 << (w - 1).bit_length())[0]
-    kept = (np.concatenate([oi * heads + np.arange(heads // 2)
-                            for oi in range(len(orders))])
-            if config.engram_layers else None)
-    kv_rows = ((kept[:, None] * sub_dim + np.arange(sub_dim)).ravel()
-               if config.engram_layers else None)
-    lane_rows = (np.arange(config.mhc_lanes)[:, None] * D + np.arange(w)).ravel()
-
-    def cut(path, a):
-        p = _parameter_path(path)
-        if p.startswith("ab_scales"):
-            return a
-        if "engrams_" in p:
-            if p.endswith("/embedding"):
-                return a[kept]
-            if p.endswith("key_proj/kernel") or p.endswith("value_proj/kernel"):
-                return a[kv_rows][:, :w]
-            if p.endswith("/taps"):
-                return a[..., :w]
-            return a
-        if ("embedding_head" in p or "confidence_head" in p
-                or "router_head" in p):
-            if p.endswith("/probes") or p.endswith("/query"):
-                return a[..., :w]
-            if p.endswith("proj/kernel"):
-                return a.reshape(-1, D, a.shape[-1])[:, :w].reshape(-1, a.shape[-1])
-            return a
-        if "mhc_phi" in p:
-            return a[:, lane_rows]
-        if "hadamard_mlp" in p:
-            last = p.rsplit("/", 1)[1]
-            if last in ("w1a", "w2a", "w3a"):
-                return a[..., :ba_c, :ba_c]
-            if last in ("d1", "d2", "b2", "d3", "d4"):
-                return a[..., :w]
-            if last == "cond_v":
-                return a[..., :w, :]
-            if last == "cond_u":
-                return a[..., :w]
-            return a
-        if p.endswith("q_proj/kernel"):
-            return a[..., :w, :q_cols]
-        if p.endswith("gate_proj/kernel"):
-            return a[..., :w, :o_rows]
-        if p.endswith("k_proj/kernel") or p.endswith("v_proj/kernel"):
-            return a[..., :w, :]
-        if p.endswith("out_proj/kernel"):
-            return a[..., :o_rows, :w]
-        if p.endswith("/q_taps"):
-            return a[..., :q_cols]
-        if p.endswith("/k_taps") or p.endswith("/v_taps"):
-            return a
-        if p.endswith("q_norm/scale") or p.endswith("k_norm/scale"):
-            return a
-        if p.endswith("/scale"):
-            return a[..., :w]
-        if p == "embedding/embedding":
-            return a[..., :w]
-        return a
-
-    return jax.tree_util.tree_map_with_path(cut, params)
 
 
 ENGRAM_SUB_DIM = 128

@@ -144,11 +144,6 @@ def other_libc_tag():
     return None
 
 
-def engine_repo(generation=3):
-    _engine(generation)
-    return ENGINE_REPO
-
-
 def engine_version(generation=3):
     _engine(generation)
     return ENGINE_VERSION

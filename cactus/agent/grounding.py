@@ -4,24 +4,16 @@ import datetime
 import decimal
 import re
 
-from .tools import _is_pydantic_model, pydantic_schema
+from .tools import build_schema
 
 
 class ExtractionValidationError(ValueError):
     """Extracted values are not grounded in the input."""
 
 
-def _jsonable(value):
-    if hasattr(value, "model_dump"):
-        return value.model_dump()
-    if hasattr(value, "dict") and _is_pydantic_model(type(value)):
-        return value.dict()
-    return str(value)
-
-
 def _schema_parameters(schema):
-    raw = pydantic_schema(schema) if _is_pydantic_model(schema) else schema
-    return raw.get("parameters", raw) if isinstance(raw, dict) else {}
+    raw = schema if isinstance(schema, dict) else build_schema(schema)
+    return raw.get("parameters", raw)
 
 
 def _resolve_ref(node, root):

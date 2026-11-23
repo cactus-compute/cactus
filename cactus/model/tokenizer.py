@@ -32,9 +32,6 @@ CHAT_MARKERS = [
     CONTEXT_START, CONTEXT_END,
     EXTRACT_START, EXTRACT_END, SCHEMA_START, SCHEMA_END,
 ]
-IM_START_ID, IM_END_ID, THINK_START_ID, THINK_END_ID = 4, 5, 6, 7
-(TOOLS_START_ID, TOOLS_END_ID, TOOL_CALL_START_ID, TOOL_CALL_END_ID,
- TOOL_RESULT_START_ID, TOOL_RESULT_END_ID) = range(8, 14)
 
 HF_REPO = "Cactus-Compute/needle3"
 _HF_TOKENIZER_DIR = "tokenizer"
@@ -58,20 +55,8 @@ class SANTokenizer:
         return PAD_ID
 
     @property
-    def eos_token_id(self):
-        return EOS_ID
-
-    @property
-    def bos_token_id(self):
-        return BOS_ID
-
-    @property
     def vocab_size(self):
         return self.sp.GetPieceSize()
-
-    def piece_id(self, piece):
-        i = self.sp.PieceToId(piece)
-        return i if i > 0 else None
 
     def encode(self, text):
         return self.sp.Encode(text, out_type=int)
@@ -128,3 +113,7 @@ def get_tokenizer(vocab_size=None):
             f"Tokenizer at {model_path} has {tokenizer.vocab_size} pieces, the model "
             f"vocabulary holds {vocab_size}")
     return tokenizer
+
+
+def encode_pieces(tokenizer, pieces):
+    return [token for piece in pieces for token in tokenizer.encode(piece)]

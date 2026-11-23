@@ -114,7 +114,7 @@ REC_SIZE = struct.calcsize(_REC_FMT)
 
 
 def _geometry(config):
-    from .architecture import head_dims
+    from .config import head_dims
     qk_hd, v_hd = head_dims(config)
     if config.num_layers > 64:
         raise NotImplementedError(
@@ -616,12 +616,6 @@ class RefTokenizer:
                         for i, (p, t) in enumerate(zip(self.pieces, self.types)) if t == TK_BYTE}
         self.markers = sorted((p for p, t in zip(self.pieces, self.types) if t == TK_USER_DEFINED),
                               key=len, reverse=True)
-
-    @classmethod
-    def from_cact(cls, path):
-        _, ts = read_export(path)
-        blob = next(t for t in ts if isinstance(t, (bytes, bytearray)))
-        return cls(parse_tokenizer_blob(blob))
 
     def _bpe(self, seg):
         syms = list(seg)
