@@ -379,7 +379,6 @@ def _calls_of(text):
 
 
 def _value(value):
-    """A JSON value in a form where equal values compare equal, so 10 and 10.0 match."""
     if isinstance(value, bool) or value is None or isinstance(value, str):
         return value
     if isinstance(value, (int, float)):

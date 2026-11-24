@@ -53,11 +53,6 @@ def _entries(lines, base, pattern):
 
 
 def _parse_doc(doc):
-    """Split a docstring into its summary and per-argument descriptions.
-
-    Google (``Args:``), NumPy (``Parameters`` over a dashed rule) and Sphinx
-    (``:param name:``) docstrings are read.
-    """
     text = inspect.cleandoc(doc or "")
     google, numpy, sphinx = _GOOGLE.search(text), _NUMPY.search(text), _SPHINX.search(text)
     starts = [m.start() for m in (google, numpy, sphinx) if m]
