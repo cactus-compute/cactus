@@ -145,7 +145,15 @@ def _child():
                         "embedding": list(embedding),
                     })
             elif operation == "reset":
-                lib.cactus_reset()
+                fresh = request.get("system")
+                if fresh is not None and fresh.encode("utf-8") != system:
+                    system = fresh.encode("utf-8")
+                    if lib.cactus_init(system, tools, index) < 0:
+                        _write_message(protocol, {"status": "error",
+                                                  "message": lib.cactus_last_error().decode("utf-8", "replace")})
+                        continue
+                else:
+                    lib.cactus_reset()
                 _write_message(protocol, {"status": "ok"})
             elif operation == "close":
                 _write_message(protocol, {"status": "ok"})
@@ -276,8 +284,8 @@ class FineTuneWorker:
             "text": text,
         })["embedding"]
 
-    def reset(self):
-        self._request({"operation": "reset"})
+    def reset(self, system=None):
+        self._request({"operation": "reset", "system": system})
 
     def close(self):
         with self._lock:

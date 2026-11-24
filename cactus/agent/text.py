@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import asyncio
+import contextvars
 import ctypes
 import inspect
 import json
@@ -91,7 +92,7 @@ def _on_own_loop(coroutine):
             outcome["value"] = asyncio.run(coroutine)
         except BaseException as exc:
             outcome["error"] = exc
-    thread = threading.Thread(target=drive)
+    thread = threading.Thread(target=contextvars.copy_context().run, args=(drive,))
     thread.start()
     thread.join()
     if "error" in outcome:
@@ -178,10 +179,12 @@ class Cactus:
 
     def _refresh_facts(self):
         facts = self._facts()
-        if facts == self._system_text or self._worker is not None:
+        if facts == self._system_text:
             return
         self._system_text = facts
-        if runtime._active.get(self._generation) is self:
+        if self._worker is not None:
+            self._worker.reset(facts)
+        elif runtime._active.get(self._generation) is self:
             runtime._active.pop(self._generation, None)
 
     def _resolve(self, tools):
@@ -202,7 +205,7 @@ class Cactus:
     def _begin(self):
         if self._stateless:
             self.reset()
-        elif self._session is None:
+        elif self._turns == 0:
             self._refresh_facts()
         self._turns += 1
         if self._turns == UNRESET_TURNS + 1:
@@ -212,10 +215,13 @@ class Cactus:
                 "Call reset() between independent queries, or construct with stateless=True",
                 stacklevel=3)
 
-    @synchronized
     def complete(self, text: str = "", max_new_tokens: int = 512, *, audio=None, language=None,
                  keywords=None, word_timestamps=False) -> dict:
         _track("complete", self._track_props())
+        return self._complete(text, max_new_tokens, audio, language, keywords, word_timestamps)
+
+    @synchronized
+    def _complete(self, text="", max_new_tokens=512, audio=None, language=None, keywords=None, word_timestamps=False):
         if audio is not None and text:
             raise ValueError("complete accepts either text or audio")
         self._begin()
@@ -307,14 +313,13 @@ class Cactus:
     async def arun(self, query: str = "", max_steps: int = 8,
                    max_new_tokens: int = 512, strict: bool = True) -> dict:
         _track("run", self._track_props())
-        response = self.complete(query, max_new_tokens)
+        response = self._complete(query, max_new_tokens)
         executed = []
         attempted = set()
-        stop = "max_steps"
+        stop = None
         for _ in range(max_steps):
             calls = response.get("function_calls") or []
             if response.get("type") != "call" or not calls:
-                stop = "done"
                 break
             signatures = {json.dumps(call, sort_keys=True, default=str) for call in calls}
             if signatures <= attempted:
@@ -339,6 +344,9 @@ class Cactus:
                     results.append({"error": error_text(exc)})
             executed.extend(results)
             response = self.tool_results(results, max_new_tokens)
+        if stop is None:
+            pending = response.get("type") == "call" and response.get("function_calls")
+            stop = "truncated" if response.get("error_code") == "truncated" else "max_steps" if pending else "done"
         response["results"] = executed
         response["stop_reason"] = stop
         return response
@@ -407,7 +415,7 @@ def extract(text: str, schema: type | dict, system: str | None = None,
         _shared[key] = Cactus(tools=[schema], system=system, weights=selected, generation=generation,
                               stateless=True)
     agent = _shared[key]
-    response = agent.complete(text, max_new_tokens)
+    response = agent._complete(text, max_new_tokens)
     calls = response.get("function_calls") or response.get("suppressed_calls") or []
     if not calls:
         return None

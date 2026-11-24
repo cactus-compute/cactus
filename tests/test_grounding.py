@@ -132,6 +132,33 @@ def test_run_reports_why_it_stopped(stub):
     stub.envelopes = [_call("ping", {"host": "a"}), _call("ping", {"host": "b"}), _call("ping", {"host": "c"})]
     response = agent.run("ping them", max_steps=2)
     assert response["stop_reason"] == "max_steps" and response["function_calls"] == [{"name": "ping", "arguments": {"host": "c"}}]
+    stub.envelopes = [_call("ping", {"host": "a"}), _DONE]
+    assert agent.run("ping a", max_steps=1)["stop_reason"] == "done"
+    stub.envelopes = [{"type": "respond", "success": False, "error_code": "truncated", "function_calls": []}]
+    assert agent.run("ping a")["stop_reason"] == "truncated"
+
+
+def test_a_run_and_an_extraction_each_send_one_event(stub, monkeypatch):
+    import cactus
+
+    events = []
+    monkeypatch.setattr("cactus.agent.text._track", lambda name, props=None: events.append(name))
+
+    def ping(host: str):
+        """Ping a host."""
+        return "pong"
+
+    stub.envelopes = [_DONE]
+    cactus.Needle(tools=[ping], stateless=True).run("ping a")
+    stub.envelopes = [_call("Invoice", {"vendor": "Acme", "due_date": "2026-06-05"})]
+    cactus.extract("Acme bills on 2026-06-05", Invoice)
+    assert events == ["run", "extract"]
+
+
+def test_ungrounded_paths_belong_to_the_longest_called_tool_name():
+    response = {"function_calls": [{"name": "orders.create"}, {"name": "orders"}],
+                "validation": {"ungrounded": ["orders.create.quantity", "orders.note", "orders.create"]}}
+    assert grounding._ungrounded_paths(response) == {"orders.create": {"quantity", "orders.create"}, "orders": {"note"}}
 
 
 def test_async_tools_of_one_run_share_one_event_loop(stub):
@@ -205,8 +232,10 @@ def test_the_date_fact_is_taken_when_a_conversation_starts(stub, monkeypatch):
 def test_the_date_fact_is_added_unless_the_system_prompt_has_one():
     assert grounding._with_date_fact("candidate: Sam").startswith("date: ")
     assert grounding._with_date_fact("").startswith("date: ")
-    for system in ("date: 2026-07-21 Tue 14:30", "locale: en-US; date: Tue", '{"locale":"en-US"}', "due 2026-07-21"):
+    for system in ("date: 2026-07-21 Tue 14:30", "locale: en-US; date: Tue", "due 2026-07-21", '{"Date": "Tue"}', "{not json"):
         assert grounding._with_date_fact(system) == system
+    facts = json.loads(grounding._with_date_fact('{"locale": "en-US"}'))
+    assert list(facts) == ["date", "locale"] and facts["locale"] == "en-US"
 
 
 def test_run_validates_arguments_and_returns_invalid_calls_to_the_model(stub):
