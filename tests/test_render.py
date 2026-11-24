@@ -165,3 +165,36 @@ def test_the_prompt_prefix_is_tokenized_like_the_engine(tok):
     finally:
         runtime._active.pop(3, None)
     assert prefix == 1 + len(encode_pieces(tok, [head]))
+
+
+def test_a_bad_line_names_its_line_number(tmp_path):
+    from cactus.model.finetune import read_examples
+
+    path = tmp_path / "data.jsonl"
+    path.write_text(json.dumps({"tools": [], "query": "a", "answers": []}) + "\n{not json\n")
+    with pytest.raises(ValueError, match=r"data.jsonl:2: not a JSON object"):
+        list(read_examples(str(path)))
+
+
+def test_held_out_calls_compare_by_value():
+    from cactus.model.finetune import _calls_of
+    from cactus.model.tokenizer import TOOL_CALL_START, TOOL_CALL_END
+
+    def block(calls):
+        return TOOL_CALL_START + json.dumps(calls) + TOOL_CALL_END
+
+    one = block([{"name": "f", "arguments": {"level": 10, "on": True, "tags": ["a"]}}])
+    assert _calls_of(one) == _calls_of(block([{"name": "f", "arguments": {"tags": ["a"], "on": True, "level": 10.0}}]))
+    assert _calls_of(one) != _calls_of(block([{"name": "f", "arguments": {"level": 10, "on": 1, "tags": ["a"]}}]))
+
+
+def test_examples_longer_than_the_window_are_skipped_not_cut(tok, tmp_path, capsys):
+    from cactus.model.finetune import load_jsonl
+
+    path = tmp_path / "data.jsonl"
+    with open(path, "w") as handle:
+        handle.write(json.dumps({"tools": [], "query": "short", "answers": []}) + "\n")
+        handle.write(json.dumps({"tools": [], "query": "long " * 200, "answers": []}) + "\n")
+    seqs, _ = load_jsonl(str(path), tok, max_len=64)
+    assert seqs.shape == (1, 64)
+    assert "skipped 1 example(s) longer than 64 tokens" in capsys.readouterr().out

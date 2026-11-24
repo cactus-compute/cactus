@@ -1,7 +1,5 @@
 from __future__ import annotations
 
-import asyncio
-import concurrent.futures
 import functools
 import inspect
 import json
@@ -28,33 +26,52 @@ def Field(default: Any = PydanticUndefined, *, description=None, enum=None, cons
                           json_schema_extra=extra or None)
 
 
-def _parse_doc(doc):
-    if not doc:
-        return "", {}
-    lines = doc.strip("\n").splitlines()
-    heads = ("args:", "arguments:", "parameters:", "params:")
-    desc, args, i = [], {}, 0
-    while i < len(lines) and lines[i].strip().lower() not in heads:
-        desc.append(lines[i].strip())
-        i += 1
-    head = _indent(lines[i]) if i < len(lines) else 0
-    name, depth = None, 0
-    for line in lines[i + 1:]:
-        if not line.strip():
-            continue
-        if _indent(line) <= head and re.match(r"\s*[A-Za-z][\w ]*:\s*$", line):
-            break
-        m = re.match(r"\s+(\w+)\s*(?:\([^)]*\))?\s*:\s*(.+)", line)
-        if m and (name is None or _indent(line) <= depth):
-            name, depth = m.group(1), _indent(line)
-            args[name] = m.group(2).strip()
-        elif name and _indent(line) > depth:
-            args[name] += " " + line.strip()
-    return " ".join(w for w in desc if w).strip(), args
+_GOOGLE = re.compile(r"(?im)^([ \t]*)(?:args|arguments|parameters|params):[ \t]*$")
+_NUMPY = re.compile(r"(?im)^([ \t]*)parameters[ \t]*\n[ \t]*-{3,}[ \t]*$")
+_SPHINX = re.compile(r"(?ms)^[ \t]*:param[ \t]+(?:[^:\n]*[ \t])?(\w+):(.*?)(?=^[ \t]*:|\Z)")
+_RULE = re.compile(r"[ \t]*-{3,}[ \t]*")
 
 
 def _indent(line):
     return len(line) - len(line.lstrip())
+
+
+def _entries(lines, base, pattern):
+    args, name, depth = {}, None, None
+    for at, line in enumerate(lines):
+        if not line.strip():
+            continue
+        if _indent(line) < base or (at + 1 < len(lines) and _RULE.fullmatch(lines[at + 1])):
+            break
+        match = pattern.match(line.strip())
+        if match and (depth is None or _indent(line) <= depth):
+            name, depth = match.group(1), _indent(line)
+            args[name] = (match.group(2) or "").strip()
+        elif name:
+            args[name] = (args[name] + " " + line.strip()).strip()
+    return args
+
+
+def _parse_doc(doc):
+    """Split a docstring into its summary and per-argument descriptions.
+
+    Google (``Args:``), NumPy (``Parameters`` over a dashed rule) and Sphinx
+    (``:param name:``) docstrings are read.
+    """
+    text = inspect.cleandoc(doc or "")
+    google, numpy, sphinx = _GOOGLE.search(text), _NUMPY.search(text), _SPHINX.search(text)
+    starts = [m.start() for m in (google, numpy, sphinx) if m]
+    summary = " ".join(line.strip() for line in text[:min(starts, default=len(text))].splitlines() if line.strip())
+    args = {}
+    if numpy:
+        lines = text[numpy.end():].splitlines()[1:]
+        args = _entries(lines, _indent(numpy.group(1)), re.compile(r"(\w+)\s*(?::.*)?()$"))
+    elif google:
+        lines = text[google.end():].splitlines()[1:]
+        args = _entries(lines, _indent(google.group(1)) + 1, re.compile(r"(\w+)\s*(?:\([^)]*\))?\s*:\s*(.*)"))
+    for match in _SPHINX.finditer(text):
+        args[match.group(1)] = " ".join(match.group(2).split())
+    return summary, {name: value for name, value in args.items() if value}
 
 
 def _target(fn):
@@ -80,21 +97,6 @@ def _adapter(name, target):
     return adapter, parameters
 
 
-async def _awaited(awaitable):
-    return await awaitable
-
-
-def _result(value):
-    if not inspect.isawaitable(value):
-        return value
-    try:
-        asyncio.get_running_loop()
-    except RuntimeError:
-        return asyncio.run(_awaited(value))
-    with concurrent.futures.ThreadPoolExecutor(1) as pool:
-        return pool.submit(asyncio.run, _awaited(value)).result()
-
-
 def tool_spec(fn: Callable) -> tuple[dict, Callable[[dict], Any]]:
     name, doc, target = _target(fn)
     adapter, parameters = _adapter(name, target)
@@ -109,7 +111,7 @@ def tool_spec(fn: Callable) -> tuple[dict, Callable[[dict], Any]]:
     schema["parameters"] = parameters
 
     def call(arguments: dict) -> Any:
-        return _result(adapter.validate_json(json.dumps(arguments)))
+        return adapter.validate_json(json.dumps(arguments))
 
     return schema, call
 
@@ -126,10 +128,14 @@ def error_text(exc: Exception) -> str:
 
 
 def tool(fn: Callable | None = None, *, triggers: list[str] | None = None) -> Callable:
+    """Mark a function as a tool. A method is described once it is bound to its instance."""
     def attach(target: Callable) -> Callable:
-        schema = build_schema(target)
-        if triggers:
-            schema["triggers"] = list(triggers)
-        target._cactus_tool = schema
+        target._cactus_triggers = list(triggers or [])
+        parameters = list(inspect.signature(target).parameters)
+        if not (parameters and parameters[0] in ("self", "cls")):
+            schema = build_schema(target)
+            if triggers:
+                schema["triggers"] = list(triggers)
+            target._cactus_tool = schema
         return target
     return attach(fn) if fn is not None else attach

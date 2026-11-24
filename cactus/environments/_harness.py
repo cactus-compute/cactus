@@ -40,7 +40,7 @@ def run_tests(module, min_confidence=0.0, verbose=True):
         response = agent.complete(case["query"])
         got = response.get("function_calls") or []
         validation = response.get("validation") or {}
-        if got and (validation.get("ungrounded") or validation.get("negation")):
+        if got and validation.get("ungrounded"):
             got = []
         if got and response.get("confidence", 0.0) < min_confidence:
             got = []

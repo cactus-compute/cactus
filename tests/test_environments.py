@@ -117,6 +117,13 @@ class _Stub:
         }).encode("utf-8")
         return 0
 
+    def cactus_session_save(self, buffer, size):
+        buffer.value = b"{}"
+        return 0
+
+    def cactus_session_restore(self, session):
+        return 0
+
     def cactus_reset(self):
         pass
 

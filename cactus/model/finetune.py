@@ -261,11 +261,16 @@ def from_chat(example):
 def read_examples(path, report=False):
     skipped = invalid = 0
     with open(path, encoding="utf-8") as handle:
-        for line in handle:
+        for number, line in enumerate(handle, 1):
             line = line.strip()
             if not line:
                 continue
-            example = json.loads(line)
+            try:
+                example = json.loads(line)
+            except json.JSONDecodeError as exc:
+                raise ValueError(f"{path}:{number}: not a JSON object ({exc.msg})") from None
+            if not isinstance(example, dict):
+                raise ValueError(f"{path}:{number}: not a JSON object")
             if "query" not in example:
                 example = from_chat(example)
             if example is None:
@@ -293,11 +298,17 @@ def fit_max_len(path, tokenizer, cap):
 
 
 def load_jsonl(path, tokenizer, max_len):
-    seqs, masks = [], []
+    seqs, masks, long = [], [], 0
     for example in read_examples(path, report=True):
+        pieces, target, _ = render_example(example)
+        if len(encode_pieces(tokenizer, pieces)) + len(tokenizer.encode(target)) + 2 > max_len:
+            long += 1
+            continue
         ids, mask = _encode(tokenizer, example, max_len)
         seqs.append(ids)
         masks.append(mask)
+    if long:
+        print(f"  skipped {long} example(s) longer than {max_len} tokens")
     return np.array(seqs, np.int32), np.array(masks, np.float32)
 
 
@@ -364,8 +375,18 @@ def _calls_of(text):
         return None
     if not isinstance(calls, list):
         return None
-    return [(str(c.get("name")), json.dumps(c.get("arguments") or {}, sort_keys=True))
-            for c in calls if isinstance(c, dict)]
+    return [(str(c.get("name")), _value(c.get("arguments") or {})) for c in calls if isinstance(c, dict)]
+
+
+def _value(value):
+    """A JSON value in a form where equal values compare equal, so 10 and 10.0 match."""
+    if isinstance(value, bool) or value is None or isinstance(value, str):
+        return value
+    if isinstance(value, (int, float)):
+        return ("number", float(value))
+    if isinstance(value, list):
+        return tuple(_value(item) for item in value)
+    return tuple(sorted((key, _value(item)) for key, item in value.items()))
 
 
 def _score_quantised(model, params, lora, scale, tokenizer, data_path, n_val, rng_seed=0):
@@ -427,7 +448,7 @@ def finetune_local(args, progress=None):
     max_len = fit_max_len(data_path, tokenizer, args.max_len)
     seqs, masks = load_jsonl(data_path, tokenizer, max_len)
     if len(seqs) == 0:
-        raise SystemExit("no usable examples in " + data_path)
+        raise SystemExit(f"no usable examples in {data_path} fit in --max-len {args.max_len} tokens")
     emit(f"  {'data':<9} {len(seqs)} examples  seq_len {max_len}  cap {args.max_len}")
 
     model = SimpleAttentionNetwork(config)

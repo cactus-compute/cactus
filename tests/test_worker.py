@@ -62,6 +62,22 @@ int cactus_complete(const char* input, const float* pcm, int samples,
     return 1;
 }
 
+int cactus_tool_results(const char* results, int max_new_tokens, char* output, int capacity) {
+    (void)max_new_tokens;
+    snprintf(output, (size_t)capacity, "{\"type\":\"text\",\"model\":%d,\"results\":%s}", model_id, results);
+    return 1;
+}
+
+int cactus_session_save(char* output, int capacity) {
+    snprintf(output, (size_t)capacity, "{}");
+    return 0;
+}
+
+int cactus_session_restore(const char* session) {
+    (void)session;
+    return 0;
+}
+
 void cactus_reset(void) {
     resets++;
 }

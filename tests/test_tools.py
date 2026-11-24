@@ -218,8 +218,42 @@ def test_keyword_arguments_follow_pydantic():
     assert build_schema(f)["parameters"] == pydantic.TypeAdapter(f).json_schema()
 
 
-def test_an_async_tool_is_awaited():
+def test_an_async_tool_returns_its_coroutine_for_the_run_loop_to_await():
+    import asyncio
+
     async def f(x: int):
         return x + 1
 
-    assert tool_spec(f)[1]({"x": 1}) == 2
+    assert asyncio.run(tool_spec(f)[1]({"x": "1"})) == 2
+
+
+def test_numpy_and_sphinx_docstrings_describe_arguments():
+    def numpy_style(minutes: int, label: str = ""):
+        """Set a timer.
+
+        Parameters
+        ----------
+        minutes : int
+            How long it runs.
+        label : str
+            What to call it.
+
+        Returns
+        -------
+        bool
+        """
+
+    def sphinx_style(minutes: int, label: str = ""):
+        """Set a timer.
+
+        :param minutes: How long it runs.
+        :param str label: What to call it.
+        :returns: whether it started
+        """
+
+    for fn in (numpy_style, sphinx_style):
+        schema = build_schema(fn)
+        properties = schema["parameters"]["properties"]
+        assert schema["description"] == "Set a timer."
+        assert properties["minutes"]["description"] == "How long it runs."
+        assert properties["label"]["description"] == "What to call it."
