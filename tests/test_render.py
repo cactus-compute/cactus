@@ -85,9 +85,9 @@ def test_encode_loss_mask_targets_only(tok):
 
     example = {"tools": [{"name": "f", "parameters": {"type": "object", "properties": {}}}],
                "query": "hello", "answers": [{"name": "f", "arguments": {}}]}
-    ids, mask = _encode(tok, example, max_len=128)
+    ids, mask = _encode(tok, example)
 
-    assert len(ids) == 128 and len(mask) == 128
+    assert len(ids) == len(mask)
     assert ids[0] == BOS_ID
     assert mask[0] == 0.0
     assert any(m == 1.0 for m in mask)
@@ -174,6 +174,14 @@ def test_a_bad_line_names_its_line_number(tmp_path):
     path.write_text(json.dumps({"tools": [], "query": "a", "answers": []}) + "\n{not json\n")
     with pytest.raises(ValueError, match=r"data.jsonl:2: not a JSON object"):
         list(read_examples(str(path)))
+    tool = {"name": "f", "parameters": {"type": "object", "properties": {}}}
+    for row in ({"tools": {"oops": 1}, "query": "a", "answers": []}, {"tools": [tool], "query": None, "answers": []},
+                {"messages": ["hi", "there"]}, {"tools": [tool], "query": "a", "answers": {"name": "f"}},
+                {"messages": [{"role": "user", "content": "a"},
+                              {"role": "assistant", "tool_calls": [{"function": {"name": "f", "arguments": "{bad"}}]}]}):
+        path.write_text(json.dumps({"tools": [], "query": "a", "answers": []}) + "\n" + json.dumps(row) + "\n")
+        with pytest.raises(ValueError, match=r"data.jsonl:2: "):
+            list(read_examples(str(path)))
 
 
 def test_held_out_calls_compare_by_value():

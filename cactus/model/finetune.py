@@ -220,15 +220,13 @@ def render_example(example):
     return (head, turn), target, rendered["valid"]
 
 
-def _encode(tokenizer, example, max_len):
+def _encode(tokenizer, example):
     pieces, target, _ = render_example(example)
     prompt_ids = encode_pieces(tokenizer, pieces)
     target_ids = tokenizer.encode(target)
     ids = [BOS_ID] + prompt_ids + target_ids + [EOS_ID]
     mask = [0.0] * (1 + len(prompt_ids)) + [1.0] * (len(target_ids) + 1)
-    ids, mask = ids[:max_len], mask[:max_len]
-    pad = max_len - len(ids)
-    return ids + [PAD_ID] * pad, mask + [0.0] * pad
+    return ids, mask
 
 
 def from_chat(example):
@@ -271,12 +269,16 @@ def read_examples(path, report=False):
                 raise ValueError(f"{path}:{number}: not a JSON object ({exc.msg})") from None
             if not isinstance(example, dict):
                 raise ValueError(f"{path}:{number}: not a JSON object")
-            if "query" not in example:
-                example = from_chat(example)
+            try:
+                if "query" not in example:
+                    example = from_chat(example)
+                valid = example is not None and render_example(example)[2]
+            except (ValueError, TypeError, AttributeError, KeyError) as exc:
+                raise ValueError(f"{path}:{number}: {exc}") from None
             if example is None:
                 skipped += 1
                 continue
-            if not render_example(example)[2]:
+            if not valid:
                 invalid += 1
                 continue
             yield example
@@ -289,8 +291,7 @@ def read_examples(path, report=False):
 def fit_max_len(path, tokenizer, cap):
     longest = 0
     for example in read_examples(path):
-        pieces, target, _ = render_example(example)
-        longest = max(longest, len(encode_pieces(tokenizer, pieces)) + len(tokenizer.encode(target)) + 2)
+        longest = max(longest, len(_encode(tokenizer, example)[0]))
     bucket = 128
     while bucket < min(longest, cap):
         bucket *= 2
@@ -300,13 +301,13 @@ def fit_max_len(path, tokenizer, cap):
 def load_jsonl(path, tokenizer, max_len):
     seqs, masks, long = [], [], 0
     for example in read_examples(path, report=True):
-        pieces, target, _ = render_example(example)
-        if len(encode_pieces(tokenizer, pieces)) + len(tokenizer.encode(target)) + 2 > max_len:
+        ids, mask = _encode(tokenizer, example)
+        if len(ids) > max_len:
             long += 1
             continue
-        ids, mask = _encode(tokenizer, example, max_len)
-        seqs.append(ids)
-        masks.append(mask)
+        pad = max_len - len(ids)
+        seqs.append(ids + [PAD_ID] * pad)
+        masks.append(mask + [0.0] * pad)
     if long:
         print(f"  skipped {long} example(s) longer than {max_len} tokens")
     return np.array(seqs, np.int32), np.array(masks, np.float32)
