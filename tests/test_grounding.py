@@ -91,6 +91,16 @@ def test_extract_refuses_a_string_the_input_never_states_unless_strict_is_off(st
     assert cactus.extract("Invoice due 12/31/24", Invoice, strict=False).vendor == "Globex"
 
 
+def test_extract_refuses_a_negated_request(stub):
+    import cactus
+
+    envelope = _call("Invoice", {"vendor": "Acme", "due_date": "2024-12-31"})
+    envelope["validation"]["negation"] = True
+    stub.envelopes = [envelope]
+    with pytest.raises(cactus.ExtractionValidationError, match="negated request"):
+        cactus.extract("don't invoice Acme", Invoice)
+
+
 def test_run_refuses_ungrounded_calls_unless_strict_is_off(stub):
     import cactus
 

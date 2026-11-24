@@ -29,6 +29,8 @@ def _ungrounded_paths(response):
 
 def _validate_extraction(response):
     flagged = sorted({path for paths in _ungrounded_paths(response).values() for path in paths})
+    if (response.get("validation") or {}).get("negation"):
+        flagged.append("negated request")
     if flagged:
         raise ExtractionValidationError(
             f"extraction returned values not grounded in the input: {', '.join(flagged)}")
