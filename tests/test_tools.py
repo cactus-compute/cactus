@@ -257,3 +257,63 @@ def test_numpy_and_sphinx_docstrings_describe_arguments():
         assert schema["description"] == "Set a timer."
         assert properties["minutes"]["description"] == "How long it runs."
         assert properties["label"]["description"] == "What to call it."
+
+
+def test_docstrings_keep_each_entry_and_section_apart():
+    from cactus.agent.tools import _parse_doc
+
+    assert _parse_doc("""Do it.
+
+    Args:
+        x: The x value.
+        point (tuple(int, int)): The point.
+        **kwargs: Extra options.
+
+    Returns:
+        Nothing.
+    """) == ("Do it.", {"x": "The x value.", "point": "The point.", "kwargs": "Extra options."})
+    assert _parse_doc("""Move it.
+
+    Parameters
+    ----------
+    x, y : float
+        Coordinates.
+    """) == ("Move it.", {"x": "Coordinates.", "y": "Coordinates."})
+    assert _parse_doc("""Get weather.
+
+    Returns:
+        The forecast.
+    """) == ("Get weather.", {})
+    assert _parse_doc("""Get weather.
+
+    :param city: The city.
+
+    Free text after the fields.
+    """) == ("Get weather.", {"city": "The city."})
+
+
+def test_the_decorator_takes_static_class_and_call_methods():
+    import cactus
+
+    class Kit:
+        @tool(triggers=["static"])
+        @staticmethod
+        def scale(x: int) -> int:
+            "Scale."
+            return x * 2
+
+        @tool(triggers=["class"])
+        @classmethod
+        def name(cls, x: int) -> str:
+            "Name."
+            return cls.__name__
+
+    class Probe:
+        @tool(triggers=["probe"])
+        def __call__(self, x: int) -> int:
+            "Probe."
+            return x
+
+    assert Kit.scale(2) == 4 and Kit.scale._cactus_tool["triggers"] == ["static"]
+    assert tool_spec(Kit.name)[0]["triggers"] == ["class"] and "cls" not in tool_spec(Kit.name)[0]["parameters"]["properties"]
+    assert tool_spec(Probe())[0]["triggers"] == ["probe"]

@@ -191,9 +191,6 @@ class Cactus:
                 schemas.append(entry)
             elif callable(entry):
                 schema, call = tool_spec(entry)
-                triggers = getattr(entry, "_cactus_triggers", None)
-                if triggers:
-                    schema["triggers"] = list(triggers)
                 self._functions[schema["name"]] = call
                 schemas.append(schema)
         return schemas

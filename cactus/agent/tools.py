@@ -28,7 +28,13 @@ def Field(default: Any = PydanticUndefined, *, description=None, enum=None, cons
 
 _GOOGLE = re.compile(r"(?im)^([ \t]*)(?:args|arguments|parameters|params):[ \t]*$")
 _NUMPY = re.compile(r"(?im)^([ \t]*)parameters[ \t]*\n[ \t]*-{3,}[ \t]*$")
-_SPHINX = re.compile(r"(?ms)^[ \t]*:param[ \t]+(?:[^:\n]*[ \t])?(\w+):(.*?)(?=^[ \t]*:|\Z)")
+_SPHINX = re.compile(r"(?ms)^[ \t]*:param[ \t]+(?:[^:\n]*[ \t])?(\w+):(.*?)(?=^[ \t]*:|^[ \t]*$|\Z)")
+_SECTION = re.compile(r"(?im)^[ \t]*(?:(?:args|arguments|parameters|params|returns?|yields?|raises?|examples?|notes?|"
+                      r"attributes|warnings?|see also|references|todo)[ \t]*:?[ \t]*\n[ \t]*-{3,}[ \t]*$|"
+                      r"(?:args|arguments|parameters|params|returns?|yields?|raises?|examples?|notes?|attributes|"
+                      r"warnings?|see also|references|todo):[ \t]*$|:(?:param|type|returns?|rtype|raises?)\b)")
+_GOOGLE_ENTRY = re.compile(r"(\*{0,2}\w+)\s*(?:\((?:[^()]|\([^()]*\))*\))?\s*:\s*(.*)")
+_NUMPY_ENTRY = re.compile(r"(\*{0,2}\w+(?:\s*,\s*\*{0,2}\w+)*)\s*(?::.*)?()$")
 _RULE = re.compile(r"[ \t]*-{3,}[ \t]*")
 
 
@@ -37,7 +43,7 @@ def _indent(line):
 
 
 def _entries(lines, base, pattern):
-    args, name, depth = {}, None, None
+    args, names, depth = {}, [], None
     for at, line in enumerate(lines):
         if not line.strip():
             continue
@@ -45,25 +51,26 @@ def _entries(lines, base, pattern):
             break
         match = pattern.match(line.strip())
         if match and (depth is None or _indent(line) <= depth):
-            name, depth = match.group(1), _indent(line)
-            args[name] = (match.group(2) or "").strip()
-        elif name:
-            args[name] = (args[name] + " " + line.strip()).strip()
+            names, depth = [part.strip().lstrip("*") for part in match.group(1).split(",")], _indent(line)
+            for name in names:
+                args[name] = (match.group(2) or "").strip()
+        elif names:
+            for name in names:
+                args[name] = (args[name] + " " + line.strip()).strip()
     return args
 
 
 def _parse_doc(doc):
     text = inspect.cleandoc(doc or "")
-    google, numpy, sphinx = _GOOGLE.search(text), _NUMPY.search(text), _SPHINX.search(text)
-    starts = [m.start() for m in (google, numpy, sphinx) if m]
-    summary = " ".join(line.strip() for line in text[:min(starts, default=len(text))].splitlines() if line.strip())
+    google, numpy, section = _GOOGLE.search(text), _NUMPY.search(text), _SECTION.search(text)
+    summary = " ".join(line.strip() for line in text[:section.start() if section else len(text)].splitlines() if line.strip())
     args = {}
     if numpy:
         lines = text[numpy.end():].splitlines()[1:]
-        args = _entries(lines, _indent(numpy.group(1)), re.compile(r"(\w+)\s*(?::.*)?()$"))
+        args = _entries(lines, _indent(numpy.group(1)), _NUMPY_ENTRY)
     elif google:
         lines = text[google.end():].splitlines()[1:]
-        args = _entries(lines, _indent(google.group(1)) + 1, re.compile(r"(\w+)\s*(?:\([^)]*\))?\s*:\s*(.*)"))
+        args = _entries(lines, _indent(google.group(1)) + 1, _GOOGLE_ENTRY)
     for match in _SPHINX.finditer(text):
         args[match.group(1)] = " ".join(match.group(2).split())
     return summary, {name: value for name, value in args.items() if value}
@@ -104,6 +111,9 @@ def tool_spec(fn: Callable) -> tuple[dict, Callable[[dict], Any]]:
     if description:
         schema["description"] = description
     schema["parameters"] = parameters
+    triggers = getattr(target, "_cactus_triggers", None)
+    if triggers:
+        schema["triggers"] = list(triggers)
 
     def call(arguments: dict) -> Any:
         return adapter.validate_json(json.dumps(arguments))
@@ -125,12 +135,10 @@ def error_text(exc: Exception) -> str:
 def tool(fn: Callable | None = None, *, triggers: list[str] | None = None) -> Callable:
     """Mark a function as a tool. A method is described once it is bound to its instance."""
     def attach(target: Callable) -> Callable:
-        target._cactus_triggers = list(triggers or [])
-        parameters = list(inspect.signature(target).parameters)
-        if not (parameters and parameters[0] in ("self", "cls")):
-            schema = build_schema(target)
-            if triggers:
-                schema["triggers"] = list(triggers)
-            target._cactus_tool = schema
+        function = target.__func__ if isinstance(target, (staticmethod, classmethod)) else target
+        function._cactus_triggers = list(triggers or [])
+        parameters = list(inspect.signature(function).parameters)
+        if not isinstance(target, classmethod) and not (parameters and parameters[0] in ("self", "cls")):
+            function._cactus_tool = build_schema(function)
         return target
     return attach(fn) if fn is not None else attach
