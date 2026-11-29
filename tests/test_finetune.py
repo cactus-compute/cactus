@@ -26,7 +26,7 @@ def _write_data(path):
 def _finetune_args(data, checkpoint, out, ckpt_dir):
     return types.SimpleNamespace(
         jsonl_path=str(data), checkpoint=checkpoint, epochs=1, batch_size=2,
-        lr=1e-3, lora_rank=4, lora_alpha=8.0, max_len=64, generate=0,
+        lr=1e-3, lora_rank=4, lora_alpha=8.0, max_len=256, generate=0,
         model=None, checkpoint_dir=str(ckpt_dir), out=str(out))
 
 

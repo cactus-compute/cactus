@@ -1,4 +1,3 @@
-from cactus.agent import runtime
 import os
 
 import pytest
@@ -54,7 +53,8 @@ def tiny_checkpoint(tmp_path_factory):
     import numpy as np
     import jax
     import jax.numpy as jnp
-    from cactus.model.architecture import SimpleAttentionNetwork, TransformerConfig
+    from cactus.model.architecture import SimpleAttentionNetwork
+    from cactus.model.config import TransformerConfig
     from cactus.model.checkpoints import write_checkpoint
 
     config = TransformerConfig(
@@ -165,7 +165,8 @@ def _perturbed_model(**overrides):
     import numpy as np
     import jax
     import jax.numpy as jnp
-    from cactus.model.architecture import SimpleAttentionNetwork, TransformerConfig
+    from cactus.model.architecture import SimpleAttentionNetwork
+    from cactus.model.config import TransformerConfig
     from cactus.model.checkpoints import flatten, unflatten
 
     fields = dict(

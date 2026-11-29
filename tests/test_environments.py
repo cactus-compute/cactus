@@ -33,7 +33,7 @@ def test_tool_surface(env):
     for schema in schemas.values():
         assert schema["description"]
         for prop in schema["parameters"]["properties"].values():
-            assert "type" in prop
+            assert prop["description"]
 
 
 def test_cases_cover_all_categories(env):
@@ -123,8 +123,6 @@ class _Stub:
 
 @pytest.fixture
 def stub(monkeypatch):
-    import cactus
-
     engine = _Stub()
     monkeypatch.setenv("CACTUS_TELEMETRY", "0")
     # agent_for sets this with setdefault, so claiming it here keeps the change

@@ -5,7 +5,8 @@ import threading
 import time
 
 from ..agent import whistle as models
-from ..agent.whistle import SAMPLE_RATE, _read_wav, languages
+from ..agent.audio import _read_wav
+from ..agent.whistle import SAMPLE_RATE, languages
 
 PLAYGROUND_HELP = """  Enter          speak, Enter again to stop
   /language de   force a language (en de fr es it nl pl), bare to detect it

@@ -245,8 +245,6 @@ def test_local_finetune_reads_chat_format(tmp_path):
 
 
 def test_confidence_head_detected_from_manifest(tmp_path, fake_cact):
-    import cactus
-
     fake_cact(tmp_path / "platform.cact", [1, 2])
     fake_cact(tmp_path / "local.cact", [1])
     fake_cact(tmp_path / "bare.cact", [])

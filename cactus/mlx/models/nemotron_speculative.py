@@ -87,8 +87,6 @@ class MTPDecoder:
         keep = accepted + 1
         self.verify.commit(self.cache, history, keep, len(inputs))
         verified = time.perf_counter()
-        # The first proposal used the verified target state already. Retain that
-        # KV entry and repair only subsequent positions with verified states.
         self.draft_cache.trim(self.draft_cache.offset - offset - 1)
         if accepted:
             self.head.cache_inputs(self.model.backbone.embeddings(mx.array([inputs[1:keep]])),

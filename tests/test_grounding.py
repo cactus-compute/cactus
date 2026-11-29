@@ -1,7 +1,8 @@
 from cactus.agent import grounding, runtime
+import asyncio
 import datetime
 import json
-from typing import List
+from typing import Set
 
 import pydantic
 import pytest
@@ -13,18 +14,20 @@ class _Stub:
         self.calls = []
 
     def cactus_init(self, system, tools, index):
-        self.calls.append("init")
+        self.calls.append(("init", system.decode("utf-8")))
         return 0
 
     def cactus_load(self, blob, size):
         return 0
 
-    def cactus_complete(self, text, *args):
-        self.calls.append(("complete", text.decode("utf-8")))
-        buffer = args[-2]
+    def _answer(self, kind, text, buffer):
+        self.calls.append((kind, text.decode("utf-8")))
         envelope = self.envelopes.pop(0) if len(self.envelopes) > 1 else self.envelopes[0]
         buffer.value = json.dumps(envelope).encode("utf-8")
         return 0
+
+    def cactus_complete(self, text, *args):
+        return self._answer("complete", text, args[-2])
 
     def cactus_reset(self):
         self.calls.append("reset")
@@ -32,8 +35,6 @@ class _Stub:
 
 @pytest.fixture
 def stub(monkeypatch, tmp_path):
-    import cactus
-
     engine = _Stub()
     base = tmp_path / "needle3.cact"
     base.write_bytes((0x05E12A84).to_bytes(4, "little") + b"base weights")
@@ -49,419 +50,241 @@ def stub(monkeypatch, tmp_path):
 class Invoice(pydantic.BaseModel):
     vendor: str
     due_date: datetime.date
-    total: float = 0.0
 
 
-class LineItem(pydantic.BaseModel):
-    price: float
+def _call(name, arguments, ungrounded=()):
+    envelope = {"type": "call", "confidence": 0.9, "function_calls": [{"name": name, "arguments": arguments}]}
+    envelope["validation"] = {"ungrounded": list(ungrounded)}
+    return envelope
 
 
-class Order(pydantic.BaseModel):
-    items: List[LineItem]
+_DONE = {"type": "respond", "function_calls": []}
 
 
-def set_thermostat(temperature: int, mode: str = "auto"):
-    """Set the thermostat.
-
-    Args:
-        temperature: target temperature in Celsius
-        mode: heating strategy to use
-    """
-    return {"temperature": temperature, "mode": mode}
-
-
-def _invoice(total, due_date="2026-09-01"):
-    return {"vendor": "Acme Corp", "total": total, "due_date": due_date}
-
-
-def _envelope(arguments, name, ungrounded):
-    return {"type": "call", "confidence": 0.9,
-            "function_calls": [{"name": name, "arguments": arguments}],
-            "validation": {"ungrounded": list(ungrounded), "negation": False}}
-
-
-def _extract_envelope(arguments, ungrounded=("Invoice.total",), name="Invoice"):
-    return _envelope(arguments, name, ungrounded)
-
-
-def _run_envelope(arguments, ungrounded=("set_thermostat.temperature",)):
-    return _envelope(arguments, "set_thermostat", ungrounded)
-
-
-def _call(due_date, name="Invoice"):
-    return {"type": "call", "confidence": 0.9,
-            "function_calls": [{"name": name,
-                                "arguments": {"vendor": "Acme", "due_date": due_date}}]}
-
-
-def test_complete_flags_call_dates_that_contradict_the_input(stub):
+def test_extract_returns_the_record_and_reuses_its_agent(stub):
     import cactus
 
-    stub.envelopes = [_call("2026-09-05")]
-    agent = cactus.Needle(tools=[Invoice])
-    response = agent.complete("Send an invoice to Acme due on 5th September 2031")
+    stub.envelopes = [_call("Invoice", {"vendor": "Acme", "due_date": "2024-12-31"})]
+    invoice = cactus.extract("Invoice from Acme due 12/31/24", Invoice)
+    cactus.extract("Invoice from Acme due 12/31/24", Invoice)
 
-    assert response["validation"]["ungrounded"] == ["Invoice.due_date"]
+    assert invoice == Invoice(vendor="Acme", due_date=datetime.date(2024, 12, 31))
+    assert [c if c == "reset" else c[0] for c in stub.calls if c == "reset" or c[0] == "init"] == ["init", "reset", "reset"]
 
 
-def test_complete_leaves_grounded_dates_alone(stub):
+def test_extract_refuses_a_string_the_input_never_states_unless_strict_is_off(stub):
     import cactus
 
-    stub.envelopes = [_call("2031-09-05")]
-    agent = cactus.Needle(tools=[Invoice])
-    response = agent.complete("Send an invoice to Acme due on 5th September 2031")
+    stub.envelopes = [_call("Invoice", {"vendor": "Globex", "due_date": "2024-12-31"}, ["Invoice.vendor"])]
+    with pytest.raises(cactus.ExtractionValidationError, match="vendor"):
+        cactus.extract("Invoice due 12/31/24", Invoice)
+    assert cactus.extract("Invoice due 12/31/24", Invoice, strict=False).vendor == "Globex"
 
-    assert "validation" not in response
 
-
-def test_input_without_a_year_is_not_checked(stub):
+def test_extract_refuses_a_negated_request(stub):
     import cactus
 
-    stub.envelopes = [_call("2026-09-05")]
-    agent = cactus.Needle(tools=[Invoice])
-    response = agent.complete("Send Acme an invoice due next Friday")
-
-    assert "validation" not in response
-
-
-def test_a_slash_date_does_not_mint_a_year_from_its_day_or_month(stub):
-    import cactus
-
-    stub.envelopes = [_call("2024-05-06")]
-    agent = cactus.Needle(tools=[Invoice])
-    response = agent.complete("Send an invoice to Acme due on 5/6/24")
-
-    assert "validation" not in response
-    assert grounding._source_years("due on 5/6/24") == set()
-    assert grounding._source_years("due on 2024-05-06") == {2024}
-
-
-def test_extract_accepts_a_date_written_with_slashes(stub):
-    import cactus
-
-    stub.envelopes = [_call("2024-12-31")]
-    invoice = cactus.extract("Invoice from Acme Corp due 12/31/24", Invoice)
-
-    assert invoice.due_date == datetime.date(2024, 12, 31)
-
-
-def test_extract_reuses_its_agent_across_calls(stub):
-    import cactus
-
-    stub.envelopes = [_call("2024-12-31")]
-    cactus.extract("Invoice from Acme Corp due 12/31/24", Invoice)
-    cactus.extract("Invoice from Acme Corp due 12/31/24", Invoice)
-
-    assert [call for call in stub.calls if call in ("init", "reset")] == ["init", "reset", "reset"]
-
-
-def test_extract_licenses_a_relative_date_against_its_date_fact(stub):
-    import cactus
-
-    tomorrow = datetime.date.today() + datetime.timedelta(days=1)
-    text = "Invoice from Acme for the March 2019 order, due tomorrow"
-    stub.envelopes = [_call(tomorrow.isoformat())]
-    assert "validation" not in cactus.Needle(tools=[Invoice]).complete(text)
-
-    invoice = cactus.extract(text, Invoice)
-
-    assert invoice.due_date == tomorrow
+    envelope = _call("Invoice", {"vendor": "Acme", "due_date": "2024-12-31"})
+    envelope["validation"]["negation"] = True
+    stub.envelopes = [envelope]
+    with pytest.raises(cactus.ExtractionValidationError, match="negated request"):
+        cactus.extract("don't invoice Acme", Invoice)
 
 
 def test_run_refuses_ungrounded_calls_unless_strict_is_off(stub):
     import cactus
 
-    stub.envelopes = [_call("2026-09-05"), {"type": "respond", "function_calls": []}]
-    agent = cactus.Needle(tools=[Invoice])
-    response = agent.run("Send an invoice to Acme due on 5th September 2031")
-    assert response["results"] == [{"error": "ungrounded due_date"}]
-
-    stub.envelopes = [_call("2026-09-05"), {"type": "respond", "function_calls": []}]
-    agent.reset()
-    response = agent.run("Send an invoice to Acme due on 5th September 2031", strict=False)
-    assert response["results"][0].due_date == datetime.date(2026, 9, 5)
-
-
-def test_system_facts_license_relative_dates(stub):
-    import cactus
-
-    stub.envelopes = [_call("2026-07-22")]
-    agent = cactus.Needle(tools=[Invoice], system="date: 2026-07-21 Tue 14:30")
-    response = agent.complete("invoice Acme tomorrow for the 2019 reunion")
-
-    assert "validation" not in response
-
-
-def test_a_key_ending_in_date_does_not_suppress_the_date_fact(stub):
-    import cactus
-
-    tomorrow = datetime.date.today() + datetime.timedelta(days=1)
-    stub.envelopes = [_call(tomorrow.isoformat())]
-    agent = cactus.Needle(tools=[Invoice], system="user: Sam; last update: never")
-    response = agent.complete("invoice Acme tomorrow for the March 2019 order")
-
-    assert "validation" not in response
-    assert agent._system_text.startswith("date: ")
-    assert grounding._with_date_fact("candidate: Sam").startswith("date: ")
-    for system in ("date: 2026-07-21 Tue 14:30", "locale: en-US; date: Tue"):
-        assert grounding._with_date_fact(system) == system
-
-
-def test_years_carry_across_turns_until_reset(stub):
-    import cactus
-
-    stub.envelopes = [_call("2031-09-05")]
-    agent = cactus.Needle(tools=[Invoice])
-    assert "validation" not in agent.complete("bill Acme on 5th September 2031")
-    assert "validation" not in agent.complete(json.dumps({"id": 42, "since": "2019-03-01"}))
-
-    agent.reset()
-    response = agent.complete("customer since March 2019, bill them")
-    assert response["validation"]["ungrounded"] == ["Invoice.due_date"]
-
-
-def test_engine_reported_fabrications_are_kept_and_block_execution(stub):
-    import cactus
-
-    envelope = _call("2031-09-05")
-    envelope["validation"] = {"ungrounded": ["Invoice.vendor"]}
-    stub.envelopes = [envelope, {"type": "respond", "function_calls": []}]
+    stub.envelopes = [_call("Invoice", {"vendor": "Globex", "due_date": "2031-09-05"}, ["Invoice.vendor"]), _DONE]
     agent = cactus.Needle(tools=[Invoice])
     response = agent.run("bill someone on 5th September 2031")
 
     assert response["results"] == [{"error": "ungrounded vendor"}]
     assert stub.calls[-1] == ("complete", json.dumps([{"error": "ungrounded vendor"}]))
 
+    stub.envelopes = [_call("Invoice", {"vendor": "Globex", "due_date": "2031-09-05"}, ["Invoice.vendor"]), _DONE]
+    agent.reset()
+    response = agent.run("bill someone on 5th September 2031", strict=False)
+    assert response["results"][0].vendor == "Globex"
 
-def test_extract_clears_a_thousands_separated_number(stub):
+
+def test_run_reports_why_it_stopped(stub):
     import cactus
 
-    stub.envelopes = [_extract_envelope(_invoice(1200.0))]
-    invoice = cactus.extract("Invoice from Acme Corp, $1,200.00, due 2026-09-01", Invoice)
+    def ping(host: str):
+        """Ping a host."""
+        return "pong"
 
-    assert invoice.total == 1200.0
-    assert invoice.due_date == datetime.date(2026, 9, 1)
+    agent = cactus.Needle(tools=[ping], stateless=True)
+    stub.envelopes = [_call("ping", {"host": "a"}), _DONE]
+    assert agent.run("ping a")["stop_reason"] == "done"
+    stub.envelopes = [_call("ping", {"host": "a"})]
+    assert agent.run("ping a")["stop_reason"] == "repeated"
+    stub.envelopes = [_call("ping", {"host": "a"}), _call("ping", {"host": "b"}), _call("ping", {"host": "c"})]
+    response = agent.run("ping them", max_steps=2)
+    assert response["stop_reason"] == "max_steps" and response["function_calls"] == [{"name": "ping", "arguments": {"host": "c"}}]
+    stub.envelopes = [_call("ping", {"host": "a"}), _DONE]
+    assert agent.run("ping a", max_steps=1)["stop_reason"] == "done"
+    stub.envelopes = [{"type": "respond", "success": False, "error_code": "truncated", "function_calls": []}]
+    assert agent.run("ping a")["stop_reason"] == "truncated"
 
 
-def test_extract_clears_a_thousands_separated_integer(stub):
+def test_a_run_and_an_extraction_each_send_one_event(stub, monkeypatch):
     import cactus
 
-    stub.envelopes = [_extract_envelope(_invoice(1200))]
-    invoice = cactus.extract("Invoice from Acme Corp, $1,200, due 2026-09-01", Invoice)
+    events = []
+    monkeypatch.setattr("cactus.agent.text._track", lambda name, props=None: events.append(name))
 
-    assert invoice.total == 1200
+    def ping(host: str):
+        """Ping a host."""
+        return "pong"
+
+    stub.envelopes = [_DONE]
+    cactus.Needle(tools=[ping], stateless=True).run("ping a")
+    stub.envelopes = [_call("Invoice", {"vendor": "Acme", "due_date": "2026-06-05"})]
+    cactus.extract("Acme bills on 2026-06-05", Invoice)
+    assert events == ["run", "extract"]
 
 
-def test_extract_leaves_an_unseparated_number_working(stub):
+def test_ungrounded_paths_belong_to_the_longest_called_tool_name():
+    response = {"function_calls": [{"name": "orders.create"}, {"name": "orders"}],
+                "validation": {"ungrounded": ["orders.create.quantity", "orders.note", "orders.create"]}}
+    assert grounding._ungrounded_paths(response) == {"orders.create": {"quantity", "orders.create"}, "orders": {"note"}}
+
+
+def test_async_tools_of_one_run_share_one_event_loop(stub):
     import cactus
 
-    stub.envelopes = [_extract_envelope(_invoice(1200.0))]
-    invoice = cactus.extract("Invoice from Acme Corp, $1200.00, due 2026-09-01", Invoice)
+    loops = []
 
-    assert invoice.total == 1200.0
+    async def fetch(url: str):
+        """Fetch a page."""
+        loops.append(asyncio.get_running_loop())
+        return "ok"
+
+    stub.envelopes = [_call("fetch", {"url": "a"}), _call("fetch", {"url": "b"}), _DONE]
+    response = cactus.Needle(tools=[fetch]).run("fetch a then b")
+
+    assert response["results"] == ["ok", "ok"] and len(loops) == 2 and loops[0] is loops[1]
 
 
-def test_extract_still_rejects_a_fabricated_number(stub):
+def test_run_works_inside_a_running_event_loop(stub):
     import cactus
 
-    stub.envelopes = [_extract_envelope(_invoice(9999.0))]
-    with pytest.raises(grounding.ExtractionValidationError) as excinfo:
-        cactus.extract("Invoice from Acme Corp, $1,200.00, due 2026-09-01", Invoice)
+    async def fetch(url: str):
+        """Fetch a page."""
+        return "ok"
 
-    assert "total" in str(excinfo.value)
+    async def main():
+        stub.envelopes = [_call("fetch", {"url": "a"}), _DONE]
+        return cactus.Needle(tools=[fetch]).run("fetch a")
+
+    assert asyncio.run(main())["results"] == ["ok"]
 
 
-def test_extract_still_rejects_a_non_numeric_engine_flag(stub):
+def test_an_agent_replays_its_conversation_after_another_agent_ran(stub):
     import cactus
 
-    stub.envelopes = [_extract_envelope(_invoice(1200.0),
-                                        ungrounded=("Invoice.vendor",))]
-    with pytest.raises(grounding.ExtractionValidationError) as excinfo:
-        cactus.extract("Invoice from Acme Corp, $1,200.00, due 2026-09-01", Invoice)
+    stub.envelopes = [_call("Invoice", {"vendor": "Acme", "due_date": "2031-09-05"}), _DONE]
+    agent = cactus.Needle(tools=[Invoice], auto_date=False)
+    agent.complete("bill Acme")
+    agent.complete('[{"id": 42}]')
+    cactus.Needle(tools=[Invoice], system="other", auto_date=False).complete("hi")
+    agent.complete("and Globex")
 
-    assert "vendor" in str(excinfo.value)
+    assert [c for c in stub.calls if c != "reset"][-4:] == [
+        ("init", ""), ("complete", "bill Acme"), ("complete", '[{"id": 42}]'), ("complete", "and Globex")]
 
 
-def test_extract_clears_a_nested_separated_number(stub):
+def test_a_reset_agent_replays_nothing(stub):
     import cactus
 
-    stub.envelopes = [_extract_envelope({"items": [{"price": 1100.0}]},
-                                        ungrounded=("Order.items[0].price",),
-                                        name="Order")]
-    order = cactus.extract("Order with one item priced $1,100.00", Order)
+    stub.envelopes = [_DONE]
+    agent = cactus.Needle(tools=[Invoice], auto_date=False)
+    agent.complete("bill Acme")
+    agent.reset()
+    cactus.Needle(tools=[Invoice], system="other", auto_date=False).complete("hi")
+    agent.complete("new query")
 
-    assert order.items[0].price == 1100.0
+    assert [c for c in stub.calls if c != "reset"][-2:] == [("init", ""), ("complete", "new query")]
 
 
-def test_extract_does_not_clear_a_digit_run_inside_a_longer_number(stub):
+def test_the_date_fact_is_taken_when_a_conversation_starts(stub, monkeypatch):
     import cactus
 
-    for source in ("Invoice from Acme Corp, $12,000.00, due 2026-09-01",
-                   "Invoice from Acme Corp, $11,200.00, due 2026-09-01",
-                   "Invoice from Acme Corp, $1,2000.00, due 2026-09-01"):
-        stub.envelopes = [_extract_envelope(_invoice(1200.0))]
-        with pytest.raises(grounding.ExtractionValidationError):
-            cactus.extract(source, Invoice)
+    days = iter([datetime.datetime(2026, 11, 23, 10, 0), datetime.datetime(2026, 11, 24, 9, 0),
+                 datetime.datetime(2026, 11, 24, 9, 0), datetime.datetime(2026, 11, 25, 8, 0)])
 
+    class Clock(datetime.datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return next(days)
 
-def test_extract_does_not_clear_a_number_absent_from_the_source(stub):
-    import cactus
-
-    stub.envelopes = [_extract_envelope(_invoice(1200.0))]
-    with pytest.raises(grounding.ExtractionValidationError):
-        cactus.extract("Invoice from Acme Corp, due 2026-09-01", Invoice)
-
-
-def test_extract_does_not_read_a_date_hyphen_as_a_minus_sign(stub):
-    import cactus
-
-    for value in (-9.0, -1.0):
-        stub.envelopes = [_extract_envelope(_invoice(value))]
-        with pytest.raises(grounding.ExtractionValidationError):
-            cactus.extract("Invoice from Acme Corp, $1,200.00, due 2026-09-01",
-                           Invoice)
-
-
-def test_extract_does_not_read_a_range_hyphen_as_a_minus_sign(stub):
-    import cactus
-
-    stub.envelopes = [_extract_envelope(_invoice(-1400.0))]
-    with pytest.raises(grounding.ExtractionValidationError):
-        cactus.extract("Invoice from Acme Corp, $1,200.00-1,400.00, due 2026-09-01",
-                       Invoice)
-
-
-def test_extract_clears_a_written_negative(stub):
-    import cactus
-
-    stub.envelopes = [_extract_envelope(_invoice(-1200.0))]
-    invoice = cactus.extract("Invoice from Acme Corp, -1,200.00, due 2026-09-01",
-                             Invoice)
-
-    assert invoice.total == -1200.0
-
-
-def test_extract_clears_a_zero_against_its_source(stub):
-    import cactus
-
-    stub.envelopes = [_extract_envelope(_invoice(0.0))]
-    invoice = cactus.extract("Invoice from Acme Corp, $0.00, due 2026-09-01", Invoice)
-
-    assert invoice.total == 0.0
-
-
-def test_run_executes_a_grounded_number_and_refuses_an_ungrounded_sibling(stub):
-    import cactus
-
-    envelope = {"type": "call", "confidence": 0.9,
-                "function_calls": [
-                    {"name": "set_thermostat", "arguments": {"temperature": 21}},
-                    {"name": "set_thermostat", "arguments": {"temperature": 22}}],
-                "validation": {"ungrounded": ["set_thermostat.temperature"],
-                               "negation": False}}
-    stub.envelopes = [envelope, {"type": "respond", "function_calls": []}]
-    agent = cactus.Needle(tools=[set_thermostat])
-    response = agent.run("make it 21 and cool the room")
-
-    assert response["results"] == [{"temperature": 21, "mode": "auto"},
-                                   {"error": "ungrounded temperature"}]
-
-
-def test_run_executes_a_separated_number_grounded_in_the_query(stub):
-    import cactus
-
-    stub.envelopes = [_run_envelope({"temperature": 1200}),
-                      {"type": "respond", "function_calls": []}]
-    agent = cactus.Needle(tools=[set_thermostat])
-    response = agent.run("set it to 1,200")
-
-    assert response["results"] == [{"temperature": 1200, "mode": "auto"}]
-
-
-def test_run_refuses_a_number_absent_from_the_query(stub):
-    import cactus
-
-    stub.envelopes = [_run_envelope({"temperature": 99}),
-                      {"type": "respond", "function_calls": []}]
-    agent = cactus.Needle(tools=[set_thermostat])
-    response = agent.run("make it 21 and cool the room")
-
-    assert response["results"] == [{"error": "ungrounded temperature"}]
-
-
-def test_run_still_refuses_a_non_numeric_engine_flag(stub):
-    import cactus
-
-    stub.envelopes = [_run_envelope({"temperature": 21},
-                                    ungrounded=("set_thermostat.mode",)),
-                      {"type": "respond", "function_calls": []}]
-    agent = cactus.Needle(tools=[set_thermostat])
-    response = agent.run("make it 21 and cool the room")
-
-    assert response["results"] == [{"error": "ungrounded mode"}]
-
-
-def test_a_time_after_a_day_and_month_is_not_read_as_a_year(stub):
-    import cactus
-
-    stub.envelopes = [_call("2026-06-05")]
+    monkeypatch.setattr(grounding.datetime, "datetime", Clock)
+    stub.envelopes = [_DONE]
     agent = cactus.Needle(tools=[Invoice])
-    response = agent.complete("Send an invoice to Acme due on 5 June 19:30")
+    agent.complete("hi")
+    agent.complete("again")
+    agent.reset()
+    agent.complete("new day")
 
-    assert "validation" not in response
-    assert grounding._source_years("due on 5 June 19:30") == set()
-    assert grounding._source_years("due on June 5 7 pm") == set()
-    assert grounding._source_years("due on June 5, 2031 19:30") == {2031}
-    assert grounding._source_years("due on 5 June 2031") == {2031}
+    inits = [c[1] for c in stub.calls if c != "reset" and c[0] == "init"]
+    assert inits == ["date: 2026-11-23 Mon 10:00", "date: 2026-11-24 Tue 09:00", "date: 2026-11-25 Wed 08:00"]
 
 
-def test_extract_accepts_a_date_followed_by_a_time(stub):
+def test_the_date_fact_is_added_unless_the_system_prompt_has_one():
+    assert grounding._with_date_fact("candidate: Sam").startswith("date: ")
+    assert grounding._with_date_fact("").startswith("date: ")
+    for system in ("date: 2026-07-21 Tue 14:30", "locale: en-US; date: Tue", "due 2026-07-21", '{"Date": "Tue"}', "{not json"):
+        assert grounding._with_date_fact(system) == system
+    facts = json.loads(grounding._with_date_fact('{"locale": "en-US"}'))
+    assert list(facts) == ["date", "locale"] and facts["locale"] == "en-US"
+
+
+def test_run_validates_arguments_and_returns_invalid_calls_to_the_model(stub):
     import cactus
 
-    stub.envelopes = [_call("2026-03-03")]
-    invoice = cactus.extract("Invoice from Acme Corp due March 3 14:00", Invoice)
+    received = []
 
-    assert invoice.due_date == datetime.date(2026, 3, 3)
+    @cactus.tool
+    def tag(tags: Set[str], level: int):
+        """Tag a note."""
+        received.append((tags, level))
+        return {"tags": tags, "level": level}
+
+    stub.envelopes = [{"type": "call", "confidence": 0.9, "function_calls": [
+                          {"name": "tag", "arguments": {"tags": ["b", "a", "b"], "level": "3"}},
+                          {"name": "tag", "arguments": {"tags": [], "level": "high"}}]},
+                      _DONE]
+    response = cactus.Needle(tools=[tag]).run("tag it b and a at level 3")
+
+    assert received == [({"a", "b"}, 3)]
+    fed_back = json.loads(stub.calls[-1][1])
+    assert sorted(fed_back[0]["tags"]) == ["a", "b"] and fed_back[0]["level"] == 3
+    assert fed_back[1] == {"error": "level: Input should be a valid integer, unable to parse string as an integer"}
+    assert response["results"][1] == fed_back[1]
 
 
-@pytest.mark.parametrize(("text", "expected"), [
-    ("due Dec. 25, 2026", {2026}),
-    ("due 25 Dec. 2026", {2026}),
-    ("due Sept. 12, 2025", {2025}),
-    ("due 12 Sept. 2025", {2025}),
-    ("due Sep. 2025", {2025}),
-])
-def test_an_abbreviated_month_with_a_period_still_gives_its_year(text, expected):
+def test_a_decorated_method_takes_its_arguments_without_self(stub):
     import cactus
 
-    assert grounding._source_years(text) == expected
+    class Lights:
+        def __init__(self):
+            self.rooms = []
 
+        @cactus.tool(triggers=[r"\blights?\b"])
+        def switch(self, room: str):
+            """Switch the lights.
 
-def test_extract_accepts_dates_written_with_abbreviated_months_and_periods(stub):
-    import cactus
+            Args:
+                room: Which room.
+            """
+            self.rooms.append(room)
+            return "ok"
 
-    stub.envelopes = [_call("2026-12-25")]
-    invoice = cactus.extract("Invoice from Acme, issued Jun 5, 2025 and due Dec. 25, 2026", Invoice)
-
-    assert invoice.due_date == datetime.date(2026, 12, 25)
-
-
-class Shipment(pydantic.BaseModel):
-    invoice: Invoice
-
-
-def ship(shipment: Shipment):
-    "Ship an order with its invoice."
-
-
-def test_complete_checks_dates_inside_a_nested_model_argument(stub):
-    import cactus
-
-    stub.envelopes = [{"type": "call", "confidence": 0.9, "function_calls": [{
-        "name": "ship",
-        "arguments": {"shipment": {"invoice": {"vendor": "Acme", "due_date": "2026-09-05"}}},
-    }]}]
-    agent = cactus.Needle(tools=[ship])
-    response = agent.complete("Ship the Acme order, invoice due on 5th September 2031")
-
-    assert response["validation"]["ungrounded"] == ["ship.shipment.invoice.due_date"]
+    lights = Lights()
+    agent = cactus.Needle(tools=[lights.switch])
+    tools = json.loads(agent._tools_json)
+    assert tools[0]["parameters"]["required"] == ["room"] and tools[0]["triggers"] == [r"\blights?\b"]
+    stub.envelopes = [_call("switch", {"room": "den"}), _DONE]
+    agent.run("lights in the den")
+    assert lights.rooms == ["den"]

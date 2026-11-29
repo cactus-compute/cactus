@@ -39,7 +39,6 @@ def main():
         tokens = tokenizer.encode(prompt, add_special_tokens=False)
         tokens = tokens[:args.prompt_tokens - 64] + tokens[-64:]
 
-    # Compile the prefill kernels and decode graph before timed trials.
     run_trial = run_mtp if args.mtp else run
     extra = dict(draft_tokens=args.num_draft_tokens, min_draft_prob=args.mtp_min_prob) if args.mtp else {}
     warmup = run_trial(model, tokenizer, tokens[:64], 1, **extra)

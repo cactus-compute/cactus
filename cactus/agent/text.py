@@ -1,19 +1,21 @@
 from __future__ import annotations
 
+import asyncio
+import contextvars
 import ctypes
+import inspect
 import json
 import os
+import threading
 import warnings
+
+from pydantic_core import to_jsonable_python
 
 from .._telemetry import track as _track
 from . import runtime
 from .runtime import synchronized
-from .tools import build_schema, pydantic_schema, _is_pydantic_model
-from .grounding import (
-    _jsonable, _source_years,
-    _with_date_fact, _annotate_ungrounded, _validate_extraction,
-    _ungrounded_paths, _grounded_number_paths,
-)
+from .tools import error_text, tool_spec
+from .grounding import _with_date_fact, _validate_extraction, _ungrounded_paths
 
 UNRESET_TURNS = 4
 
@@ -72,10 +74,36 @@ def _confidence_head_present(path):
     return False
 
 
+def _running_loop():
+    try:
+        return asyncio.get_running_loop()
+    except RuntimeError:
+        return None
+
+
+def _on_own_loop(coroutine):
+    if _running_loop() is None:
+        return asyncio.run(coroutine)
+    outcome = {}
+
+    def drive():
+        try:
+            outcome["value"] = asyncio.run(coroutine)
+        except BaseException as exc:
+            outcome["error"] = exc
+    thread = threading.Thread(target=contextvars.copy_context().run, args=(drive,))
+    thread.start()
+    thread.join()
+    if "error" in outcome:
+        raise outcome["error"]
+    return outcome["value"]
+
+
 class Cactus:
     def __init__(self, tools=None, system=None, weights=None, tool_index_path=None, buffer_size=65536,
                  auto_date=True, generation=None, stateless=False):
         self._functions = {}
+        self._history = []
         self._stateless = bool(stateless)
         self._turns = 0
         self._weights = os.fspath(weights) if weights is not None else None
@@ -95,30 +123,29 @@ class Cactus:
             warnings.warn("these weights carry no confidence head trained for them, so this "
                           "agent reports confidence as None; platform fine-tunes keep the head",
                           stacklevel=2)
-        self._system_text = _with_date_fact(system or "") if auto_date else (system or "")
-        self._system = self._system_text.encode("utf-8")
+        self._system_given = system or ""
+        self._auto_date = auto_date
+        self._system_text = self._facts()
         tools_json = tools if isinstance(tools, str) else json.dumps(self._resolve(tools))
         self._tools_json = tools_json.encode("utf-8")
         try:
-            parsed_tools = json.loads(tools_json)
-            self._n_tools = len(parsed_tools)
+            self._n_tools = len(json.loads(tools_json))
         except (json.JSONDecodeError, TypeError):
-            parsed_tools, self._n_tools = [], None
-        self._tool_schemas = [entry for entry in (parsed_tools or [])
-                              if isinstance(entry, dict)]
-        self._seen_years = set()
+            self._n_tools = None
         self._tool_index_path = (os.fspath(tool_index_path).encode("utf-8")
                                  if tool_index_path else None)
         self._buffer = ctypes.create_string_buffer(buffer_size)
         if self._weights:
             from .._worker import FineTuneWorker
             self._worker = FineTuneWorker(
-                runtime._library_path(self._generation), self._weights,
-                self._system.decode("utf-8"), self._tools_json.decode("utf-8"),
-                os.fspath(tool_index_path) if tool_index_path else None,
+                runtime._library_path(self._generation), self._weights, self._system_text,
+                self._tools_json.decode("utf-8"), os.fspath(tool_index_path) if tool_index_path else None,
                 buffer_size)
         else:
             self._bind()
+
+    def _facts(self):
+        return _with_date_fact(self._system_given) if self._auto_date else self._system_given
 
     @synchronized
     def _bind(self):
@@ -131,45 +158,47 @@ class Cactus:
         runtime._load_base(lib, generation)
         if runtime._active.get(generation) is self:
             return
-        if lib.cactus_init(self._system, self._tools_json, self._tool_index_path) < 0:
-            runtime._active.pop(generation, None)
-            raise RuntimeError("cactus_init failed")
+        runtime._active.pop(generation, None)
+        if lib.cactus_init(self._system_text.encode("utf-8"), self._tools_json, self._tool_index_path) < 0:
+            raise RuntimeError(lib.cactus_last_error().decode("utf-8", "replace") or "cactus_init failed")
+        for text, max_new_tokens in self._history:
+            self._send(lib, text, max_new_tokens)
         runtime._active[generation] = self
-        self._seen_years = set()
+
+    def _send(self, lib, text, max_new_tokens):
+        if lib.cactus_complete(text.encode("utf-8"), None, 0, max_new_tokens, self._buffer, len(self._buffer)) < 0:
+            raise RuntimeError(lib.cactus_last_error().decode("utf-8", "replace") or "cactus_complete failed")
+
+    def _refresh_facts(self):
+        facts = self._facts()
+        if facts == self._system_text:
+            return
+        self._system_text = facts
+        if self._worker is not None:
+            self._worker.reset(facts)
+        elif runtime._active.get(self._generation) is self:
+            runtime._active.pop(self._generation, None)
 
     def _resolve(self, tools):
         schemas = []
         for entry in tools or []:
-            if _is_pydantic_model(entry):
-                schema = pydantic_schema(entry)
-                self._functions[schema["name"]] = entry
-                schemas.append(schema)
-            elif callable(entry):
-                schema = getattr(entry, "_cactus_tool", None) or build_schema(entry)
-                self._functions[schema["name"]] = entry
-                schemas.append(schema)
-            elif isinstance(entry, dict):
+            if isinstance(entry, dict):
                 schemas.append(entry)
+            elif callable(entry):
+                schema, call = tool_spec(entry)
+                self._functions[schema["name"]] = call
+                schemas.append(schema)
         return schemas
 
     def _track_props(self):
         return {"n_tools": self._n_tools, "tuned": self._tuned,
                 "generation": self._generation}
 
-    @synchronized
-    def complete(self, text: str = "", max_new_tokens: int = 512, *, audio=None, language=None,
-                 keywords=None, word_timestamps=False) -> dict:
-        _track("complete", self._track_props())
+    def _begin(self):
         if self._stateless:
             self.reset()
-        if audio is not None and text:
-            raise ValueError("complete accepts either text or audio")
-        self._count_query()
-        if audio is not None:
-            return self._complete_audio(audio, max_new_tokens, language, keywords, word_timestamps)
-        return self._complete(text, max_new_tokens)
-
-    def _count_query(self):
+        elif self._turns == 0:
+            self._refresh_facts()
         self._turns += 1
         if self._turns == UNRESET_TURNS + 1:
             warnings.warn(
@@ -178,24 +207,28 @@ class Cactus:
                 "Call reset() between independent queries, or construct with stateless=True",
                 stacklevel=3)
 
+    def complete(self, text: str = "", max_new_tokens: int = 512, *, audio=None, language=None,
+                 keywords=None, word_timestamps=False) -> dict:
+        _track("complete", self._track_props())
+        return self._complete(text, max_new_tokens, audio, language, keywords, word_timestamps)
+
     @synchronized
-    def _complete(self, text: str, max_new_tokens: int = 512,
-                  ground: bool = True) -> dict:
+    def _complete(self, text="", max_new_tokens=512, audio=None, language=None, keywords=None, word_timestamps=False):
+        if audio is not None and text:
+            raise ValueError("complete accepts either text or audio")
+        self._begin()
+        if audio is not None:
+            return self._complete_audio(audio, max_new_tokens, language, keywords, word_timestamps)
+        return self._turn(text, max_new_tokens)
+
+    @synchronized
+    def _turn(self, text: str, max_new_tokens: int = 512) -> dict:
         self._bind()
-        self._seen_years |= _source_years(text or "")
         if self._worker is not None:
-            raw = self._worker.complete(text, max_new_tokens)
-        else:
-            lib = runtime._lib(self._generation)
-            audio = (None, 0)
-            rc = lib.cactus_complete(
-                text.encode("utf-8"), *audio, int(max_new_tokens), self._buffer,
-                len(self._buffer))
-            if rc < 0:
-                detail = self._buffer.value.decode("utf-8", "replace")
-                raise RuntimeError(detail or f"cactus_complete failed (code {rc})")
-            raw = self._buffer.value.decode("utf-8")
-        return self._response(raw, text, ground)
+            return self._response(self._worker.complete(text, max_new_tokens))
+        self._send(runtime._lib(self._generation), text, int(max_new_tokens))
+        self._history.append((text, int(max_new_tokens)))
+        return self._response(self._buffer.value.decode("utf-8"))
 
     def _complete_audio(self, audio, max_new_tokens, language, keywords, word_timestamps):
         from .audio import _samples, _options
@@ -208,21 +241,18 @@ class Cactus:
             if self._speech_weights is None:
                 self._speech_weights = _weights_path()
             packed = ctypes.string_at(samples, count * ctypes.sizeof(ctypes.c_float))
-            raw = self._worker.complete_audio(packed, self._speech_weights, language, keywords, word_timestamps, max_new_tokens)
-        else:
-            lib = _shared_model(None)._bind()
-            language, keywords = _options(language, keywords)
-            lib.cactus_set_audio(language, keywords, int(bool(word_timestamps)))
-            code = lib.cactus_complete(None, samples, count, int(max_new_tokens), self._buffer, len(self._buffer))
-            if code < 0:
-                raise RuntimeError(lib.cactus_last_error().decode("utf-8", "replace"))
-            raw = self._buffer.value.decode("utf-8")
-        response = json.loads(raw)
-        heard = response.get("audio_text", "")
-        self._seen_years |= _source_years(heard)
-        return self._response(raw, heard)
+            return self._response(self._worker.complete_audio(packed, self._speech_weights, language, keywords,
+                                                              word_timestamps, max_new_tokens))
+        lib = _shared_model(None)._bind()
+        language, keywords = _options(language, keywords)
+        lib.cactus_set_audio(language, keywords, int(bool(word_timestamps)))
+        if lib.cactus_complete(None, samples, count, int(max_new_tokens), self._buffer, len(self._buffer)) < 0:
+            raise RuntimeError(lib.cactus_last_error().decode("utf-8", "replace"))
+        response = self._response(self._buffer.value.decode("utf-8"))
+        self._history.append((response.get("audio_text", ""), int(max_new_tokens)))
+        return response
 
-    def _response(self, raw, text, ground=True):
+    def _response(self, raw):
         try:
             response = json.loads(raw)
         except json.JSONDecodeError as err:
@@ -231,9 +261,6 @@ class Cactus:
                 f"engine bug - please report it with the prompt and schema") from err
         if not self._calibrated:
             response["confidence"] = None
-        if ground:
-            _annotate_ungrounded(response, self._tool_schemas, self._seen_years,
-                                 self._system_text, text)
         return response
 
     @synchronized
@@ -253,58 +280,65 @@ class Cactus:
 
     def run(self, query: str = "", max_steps: int = 8,
             max_new_tokens: int = 512, strict: bool = True) -> dict:
+        """Run the agentic loop; async tools of one run share one event loop."""
+        return _on_own_loop(self._run(query, max_steps, max_new_tokens, strict))
+
+    async def _run(self, query, max_steps, max_new_tokens, strict):
         _track("run", self._track_props())
-        if self._stateless:
-            self.reset()
-        self._count_query()
         response = self._complete(query, max_new_tokens)
         executed = []
+        attempted = set()
+        stop = None
         for _ in range(max_steps):
             calls = response.get("function_calls") or []
             if response.get("type") != "call" or not calls:
                 break
-            ungrounded = _ungrounded_paths(response)
+            signatures = {json.dumps(call, sort_keys=True, default=str) for call in calls}
+            if signatures <= attempted:
+                stop = "repeated"
+                break
+            attempted |= signatures
+            ungrounded = _ungrounded_paths(response) if strict else {}
             results = []
             for call in calls:
                 name = str(call.get("name"))
-                fabricated = sorted(ungrounded.get(name, ()))
-                if strict and fabricated:
-                    grounded = _grounded_number_paths(
-                        call.get("arguments") or {}, query, self._system_text)
-                    fabricated = [path for path in fabricated
-                                  if path not in grounded]
-                if strict and fabricated:
-                    results.append({"error": "ungrounded " + ", ".join(fabricated)})
+                if ungrounded.get(name):
+                    results.append({"error": "ungrounded " + ", ".join(sorted(ungrounded[name]))})
                     continue
-                fn = self._functions.get(call.get("name"))
-                if fn is None:
+                run_tool = self._functions.get(name)
+                if run_tool is None:
                     results.append({"error": "unknown tool: " + name})
                     continue
                 try:
-                    results.append(fn(**(call.get("arguments") or {})))
+                    value = run_tool(call.get("arguments") or {})
+                    results.append(await value if inspect.isawaitable(value) else value)
                 except Exception as exc:
-                    results.append({"error": str(exc)})
+                    results.append({"error": error_text(exc)})
             executed.extend(results)
-            response = self._complete(json.dumps(results, default=_jsonable),
-                                      max_new_tokens, ground=False)
+            response = self._turn(json.dumps(to_jsonable_python(results, fallback=str)), max_new_tokens)
+        if stop is None:
+            pending = response.get("type") == "call" and response.get("function_calls")
+            stop = "truncated" if response.get("error_code") == "truncated" else "max_steps" if pending else "done"
         response["results"] = executed
+        response["stop_reason"] = stop
         return response
 
     def extract(self, text: str, schema: type | dict, max_new_tokens: int = 512,
                 strict: bool = True) -> object:
-        return extract(text, schema, system=self._system_text or None,
+        return extract(text, schema, system=self._system_given or None,
                        max_new_tokens=max_new_tokens, weights=self._weights,
                        strict=strict, generation=self._generation)
 
     @synchronized
     def reset(self):
-        self._bind()
+        self._history.clear()
         self._turns = 0
+        self._refresh_facts()
+        self._bind()
         if self._worker is not None:
             self._worker.reset()
         else:
             runtime._lib(self._generation).cactus_reset()
-        self._seen_years = set()
 
     @synchronized
     def close(self):
@@ -337,32 +371,28 @@ def extract(text: str, schema: type | dict, system: str | None = None,
             strict: bool = True, generation: int | None = None) -> object:
     """One-shot structured extraction using the matching native engine.
 
-    With ``strict=True`` (the default), temporal values that contradict a literal
-    year in the input, plus engine-reported fabricated or negated values, raise
-    :class:`ExtractionValidationError` instead of being returned silently.
+    With ``strict=True`` (the default), a string value the input never states
+    raises :class:`ExtractionValidationError` instead of being returned silently.
     """
     selected = weights
     generation = _weight_generation(selected) if selected else int(generation or 3)
     _track("extract", {"n_tools": 1, "tuned": bool(selected),
                        "generation": generation})
-    system = _with_date_fact(system or "")
     schema_id = json.dumps(schema, sort_keys=True) if isinstance(schema, dict) else schema
-    key = (schema_id, system, selected, generation)
+    key = (schema_id, system or "", selected, generation)
     if key not in _shared:
         for previous in _shared.values():
             previous.close()
         _shared.clear()
-        _shared[key] = Cactus(tools=[schema], system=system, weights=selected, generation=generation)
+        _shared[key] = Cactus(tools=[schema], system=system, weights=selected, generation=generation,
+                              stateless=True)
     agent = _shared[key]
-    facts = agent._system_text
-    try:
-        response = agent._complete(text, max_new_tokens)
-    finally:
-        agent.reset()
+    response = agent._complete(text, max_new_tokens)
     calls = response.get("function_calls") or response.get("suppressed_calls") or []
     if not calls:
         return None
     arguments = calls[0].get("arguments") or {}
     if strict:
-        _validate_extraction(text, schema, arguments, response, facts)
-    return schema(**arguments) if _is_pydantic_model(schema) else arguments
+        _validate_extraction(response)
+    validate = agent._functions.get(calls[0].get("name"))
+    return validate(arguments) if validate else arguments

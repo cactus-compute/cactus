@@ -106,15 +106,12 @@ class Book:
         ints = [self.inv, self.pat, self.lo, self.q1, self.l1, self.q2, self.l2]
         self.offsets = np.cumsum([0] + [v.size for v in ints[:-1]]).tolist()
         self.table = mx.array(np.concatenate([v.ravel() for v in ints]).astype(np.int32))
-        # Divide each of the twelve possible magnitudes once, rather than per weight.
         self.levels = mx.array(np.concatenate([self.ao / self.beta, self.ae / self.beta]))
         aoi, aei, ks = get('aoi'), get('aei'), get('KS').item()
         self.integer = bool(np.all(aoi == np.round(aoi)) and np.all(aei == np.round(aei)))
         self.unit = float(np.float32(1 / (ks * float(self.beta))))
         self.forward = mx.array(self.perm.astype(np.uint32))
         if not self.integer:
-            # CUDA mb10-style canonical decode: signs/patterns are folded once,
-            # while input coordinates are permuted once per token, not per weight.
             sign7 = np.arange(128, dtype=np.uint32)
             signs = 1 - 2 * ((sign7[:, None] >> np.arange(7)) & 1).astype(np.int32)
             parity = np.array([int(v).bit_count() & 1 for v in sign7], np.int32)

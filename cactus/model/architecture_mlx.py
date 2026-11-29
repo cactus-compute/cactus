@@ -4,10 +4,8 @@ import math
 import numpy as np
 import mlx.core as mx
 
-from .architecture import (
-    ENGRAM_CONV_TAPS, HEAD_KEYS, _ENGRAM_PRIME, _ENGRAM_SEED, _hada_perms,
-    engram_geometry, head_dims, ladder_layer_ranks,
-)
+from .architecture import ENGRAM_CONV_TAPS, _ENGRAM_PRIME, _ENGRAM_SEED, _hada_perms
+from .config import HEAD_KEYS, engram_geometry, head_dims, ladder_layer_ranks
 from .checkpoints import flatten
 from .quantize_mlx import Numerics
 

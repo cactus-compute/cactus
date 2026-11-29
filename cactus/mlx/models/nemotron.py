@@ -103,7 +103,6 @@ def load(model_file, config_file, progress=None):
     start = time.perf_counter()
     checkpoint = Checkpoint(model_file)
     config = json.loads(Path(config_file).read_text())
-    # The original serialized Infinity is represented as an object in this export.
     if isinstance(config.get('time_step_limit', [None, None])[1], dict):
         config['time_step_limit'][1] = float('inf')
     args = ModelArgs.from_dict(config)

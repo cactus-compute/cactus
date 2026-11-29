@@ -11,9 +11,9 @@ import zipfile
 WHISTLE = "whistle"
 MIRAGE = "mirage"
 ENGINE_REPO = "Cactus-Compute/cactus"
-ENGINE_VERSION = "4.1.4"
-ENGINE_REVISION = "f4ab2741203a282c6e7b89983de2b5e5b2e805a8"
-MANIFEST_SHA256 = "ab948753f08e54d2b24dd04830dcb984885524ab3bd1e9da3bf207276ab62eb6"
+ENGINE_VERSION = "4.2.2"
+ENGINE_REVISION = "7a7cdaecce37d83bea9060a1b8be81daba02c00c"
+MANIFEST_SHA256 = "bf121e6c66e933b0a310d39e36606509aff1e1aa4ff63aa7544683ee32b5e1a7"
 MODEL_REPOS = {3: "Cactus-Compute/needle3", WHISTLE: "Cactus-Compute/whistle", MIRAGE: "Cactus-Compute/mirage"}
 MODEL_REVISIONS = {
     3: "d6c7d6a2e9655505e0f8e23339356dd1705900eb",
@@ -142,11 +142,6 @@ def other_libc_tag():
     if tag.startswith("musllinux_1_2_"):
         return tag.replace("musllinux_1_2_", "manylinux2014_")
     return None
-
-
-def engine_repo(generation=3):
-    _engine(generation)
-    return ENGINE_REPO
 
 
 def engine_version(generation=3):

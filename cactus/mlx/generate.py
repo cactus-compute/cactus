@@ -50,7 +50,7 @@ def run(args, model, tokenizer, log):
         prompt, pixels = model.image_processor(prompt, images=args.image)
     tokens = tokenizer.encode(prompt, add_special_tokens=False)
     if not tokens:
-        parser.error('The prompt must contain at least one token')
+        raise SystemExit('The prompt must contain at least one token')
     if args.image:
         log(f'Encoding {len(args.image)} image(s)')
         input_embeddings = model.embed_inputs(mx.array(tokens), pixel_values=pixels)

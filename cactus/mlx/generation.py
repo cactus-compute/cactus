@@ -39,8 +39,6 @@ def mtp_generate_step(prompt, model, *, max_tokens, draft_tokens=3, min_draft_pr
                 decoder.finish_prefix(emitted)
     finally:
         if cache is not None and last is not None:
-            # MLX-LM's server caches every emitted token. Include the final one,
-            # which ordinary speculative stepping leaves as the next input.
             model.forward_hidden(mx.array([[last]]), cache)
             mx.eval([c.state for c in cache])
 
@@ -54,7 +52,6 @@ def stream_generate(model, tokenizer, prompt, max_tokens=256, *, mtp=True,
         prompt = tokenizer.encode(prompt, add_special_tokens=False)
         kwargs['input_embeddings'] = model.embed_inputs(mx.array(prompt), pixel_values=pixels)
         mx.eval(kwargs['input_embeddings'])
-    # Native sampling and logit processors retain the stock MLX-LM behavior.
     unsupported = any(kwargs.get(k) is not None for k in
                       ('draft_model', 'kv_bits', 'max_kv_size'))
     reused_cache = any(isinstance(c, ArraysCache) and c[0] is not None

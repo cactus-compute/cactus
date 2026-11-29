@@ -34,23 +34,7 @@ class ZCRMSNorm(nn.Module):
 
 
 from .config import (
-    DTYPE_MAP as DTYPE_MAP,
-    ENGRAM_SUB_DIM as ENGRAM_SUB_DIM,
-    HEAD_KEYS as HEAD_KEYS,
-    engram_geometry as engram_geometry,
-    _hada_blocks as _hada_blocks,
-    TransformerConfig as TransformerConfig,
-    head_dims as head_dims,
-    _ladder_layer_order as _ladder_layer_order,
-    ladder_order as ladder_order,
-    ladder_layer_indices as ladder_layer_indices,
-    ladder_config as ladder_config,
-    ladder_slice as ladder_slice,
-    ladder_layer_ranks as ladder_layer_ranks,
-    ladder_row_keep as ladder_row_keep,
-    width_config as width_config,
-    _parameter_path as _parameter_path,
-    width_slice as width_slice,
+    TransformerConfig, _hada_blocks, engram_geometry, head_dims, ladder_layer_ranks,
 )
 
 def precompute_rope_freqs(head_dim, seq_len, theta=100000.0):
@@ -552,7 +536,7 @@ class Stack(nn.Module):
 def probe_pool(cells, keep, probes, gain, query, bias, row_keep=None,
                dtype=jnp.bfloat16):
     cf = cells.astype(jnp.float32)
-    b, t, l1, d = cf.shape
+    b, _, l1, d = cf.shape
     k, q = probes.shape[1], query.shape[0]
     scores = jnp.einsum("btld,lkd->blkt", cf,
                         probes.astype(jnp.float32)) / math.sqrt(d)
@@ -727,56 +711,6 @@ class SimpleAttentionNetwork(nn.Module):
                 return exit_logits
         logits = _aq(x, quant).astype(jnp.float32) @ head.T
         return (logits, exit_logits) if exit_x is not None else logits
-
-    def hidden_cells(self, tokens, quant=False, window=0, sink=None, exit_depth=None):
-        cfg = self.config
-        mask = (make_causal_mask(tokens.shape[1])
-                & make_padding_mask(tokens, cfg.pad_token_id))
-        if window:
-            pos = jnp.arange(tokens.shape[1])
-            recent = ((pos[:, None] - pos[None, :]) < window)[None, None, :, :]
-            keep = recent if sink is None else (recent | sink[:, None, None, :])
-            mask = mask & keep
-        x0 = self._input_embeddings(tokens)
-        rope = self._rope(tokens.shape[1])
-        engram_kv = self._engram_kv(tokens, mask, quant)
-        hidden = self.stack(
-            x0, mask=mask, rope=rope, engram_kv=engram_kv,
-            quant=quant, collect_hidden=True, exit_depth=exit_depth)[1]
-        return jnp.stack([x0, *hidden], axis=2)
-
-    def _head_cells(self, tokens, quant=False, window=0, sink=None,
-                    exit_depth=None):
-        cells = jax.lax.stop_gradient(
-            self.hidden_cells(tokens, quant=quant, window=window, sink=sink,
-                              exit_depth=exit_depth))
-        keep = (tokens != self.config.pad_token_id).astype(jnp.float32)
-        return cells, keep, ladder_row_keep(self.config, exit_depth)
-
-    def forward_embedding(self, tokens, quant=False, window=0, sink=None,
-                           exit_depth=None):
-        return self.embedding_head(
-            *self._head_cells(tokens, quant, window, sink, exit_depth), quant=quant)[0]
-
-    def forward_confidence(self, tokens, quant=False, window=0, sink=None,
-                           exit_depth=None):
-        return self.confidence_head(
-            *self._head_cells(tokens, quant, window, sink, exit_depth), quant=quant)[..., 0]
-
-    def forward_router(self, tokens, quant=False, window=0, sink=None,
-                       exit_depth=None):
-        return self.router_head(
-            *self._head_cells(tokens, quant, window, sink, exit_depth), quant=quant)
-
-    def hidden_states(self, tokens, mask=None):
-        if mask is None:
-            mask = make_causal_mask(tokens.shape[1])
-        x = self._input_embeddings(tokens)
-        rope = self._rope(tokens.shape[1])
-        engram_kv = self._engram_kv(tokens, mask, False)
-        _, hidden = self.stack(x, mask=mask, rope=rope, engram_kv=engram_kv,
-                               collect_hidden=True)
-        return hidden.astype(jnp.float32)
 
 
 def make_causal_mask(seq_len):

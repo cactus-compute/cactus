@@ -113,7 +113,7 @@ class Platform:
         url = f"{self.base_url}/{path}"
         if params:
             url += "?" + urllib.parse.urlencode({k: v for k, v in params.items() if v is not None})
-        status, headers, payload = self._send(method, url, body)
+        payload = self._send(method, url, body)[2]
         return json.loads(payload.decode("utf-8")) if payload else {}
 
     def _signed_link(self, path):

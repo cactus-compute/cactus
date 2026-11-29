@@ -80,7 +80,6 @@ class VisionEncoder(nn.Module):
             x = x + linear(attended.transpose(0, 2, 1, 3).reshape(x.shape), name + 'attn.proj')
             y = nn.gelu(linear(norm(x, name + 'norm2'), name + 'mlp.fc1'))
             x = x + linear(y, name + 'mlp.fc2')
-            # Bound temporary memory and avoid retaining the whole image graph.
             mx.eval(x)
         x = norm(x[:, cls.shape[1]:], 'vision_projector.vision_final_layernorm')
         x = pixel_shuffle(x, rows, cols)
