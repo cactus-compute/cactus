@@ -77,7 +77,7 @@ jobs:
           sed -i "s/^__version__ = \".*\"/__version__ = \"$next\"/" cactus/__init__.py
       - if: steps.version.outputs.skip != 'true'
         run: |
-          pip install huggingface_hub
+          pip install .
           python - <<'PY'
           from cactus.agent import fetch
           missing = fetch.unpublished_engine_wheels()
