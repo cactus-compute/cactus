@@ -11,9 +11,9 @@ import zipfile
 WHISTLE = "whistle"
 MIRAGE = "mirage"
 ENGINE_REPO = "Cactus-Compute/cactus"
-ENGINE_VERSION = "4.2.1"
-ENGINE_REVISION = "1e2dadd5e17b5e57ee426ced82ded27d1df8247a"
-MANIFEST_SHA256 = "8322b7f27cc88128531ee67917b2366787acada4cba1a217f037ba5108ae545a"
+ENGINE_VERSION = "4.2.2"
+ENGINE_REVISION = "7a7cdaecce37d83bea9060a1b8be81daba02c00c"
+MANIFEST_SHA256 = "bf121e6c66e933b0a310d39e36606509aff1e1aa4ff63aa7544683ee32b5e1a7"
 MODEL_REPOS = {3: "Cactus-Compute/needle3", WHISTLE: "Cactus-Compute/whistle", MIRAGE: "Cactus-Compute/mirage"}
 MODEL_REVISIONS = {
     3: "d6c7d6a2e9655505e0f8e23339356dd1705900eb",
