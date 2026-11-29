@@ -29,18 +29,6 @@ class _Stub:
         buffer.value = ENVELOPE
         return 0
 
-    def cactus_tool_results(self, results, max_new_tokens, buffer, size):
-        self.calls.append("tool_results")
-        buffer.value = json.dumps({"type": "respond", "function_calls": []}).encode("utf-8")
-        return 0
-
-    def cactus_session_save(self, buffer, size):
-        buffer.value = b"{}"
-        return 0
-
-    def cactus_session_restore(self, session):
-        return 0
-
     def cactus_reset(self):
         self.calls.append("reset")
 
@@ -58,10 +46,6 @@ class _WorkerStub:
     def complete(self, text, max_new_tokens):
         self.calls.append(("worker_complete", self.pid, text))
         return ENVELOPE.decode("utf-8")
-
-    def tool_results(self, results, max_new_tokens):
-        self.calls.append(("worker_tool_results", self.pid, results))
-        return json.dumps({"type": "respond", "function_calls": []})
 
     def embed(self, text):
         self.calls.append(("worker_embed", self.pid, text))

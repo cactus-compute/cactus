@@ -115,6 +115,25 @@ def test_alternating_agents_keep_their_own_conversations():
     assert weather.complete(json.dumps({"city": "Oslo", "temp_c": 21}))["function_calls"] == expected["function_calls"]
 
 
+def test_a_conversation_continues_after_extract():
+    import json
+    from cactus import Needle, extract, tool
+
+    @tool
+    def send_money(amount: float, to: str):
+        "Send money to a contact."
+        return {"sent": amount, "to": to}
+
+    meeting = {"name": "meeting", "description": "A meeting", "parameters": {
+        "type": "object", "properties": {"person": {"type": "string"}}, "required": ["person"]}}
+    agent = Needle(tools=[send_money], auto_date=False)
+    agent.complete("Send 50 dollars to Alice")
+    agent.complete(json.dumps([{"sent": 50, "to": "Alice"}]))
+    extract("Meeting with Bob", meeting)
+    follow = agent.complete("Now send the same amount to Bob")
+    assert follow["function_calls"] == [{"name": "send_money", "arguments": {"amount": 50, "to": "Bob"}}]
+
+
 def test_run_stops_when_the_model_repeats_a_call():
     from cactus import Needle, tool
 

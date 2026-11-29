@@ -6,7 +6,6 @@ import ctypes
 import inspect
 import json
 import os
-import re
 import threading
 import warnings
 
@@ -104,7 +103,7 @@ class Cactus:
     def __init__(self, tools=None, system=None, weights=None, tool_index_path=None, buffer_size=65536,
                  auto_date=True, generation=None, stateless=False):
         self._functions = {}
-        self._session = None
+        self._history = []
         self._stateless = bool(stateless)
         self._turns = 0
         self._weights = os.fspath(weights) if weights is not None else None
@@ -158,24 +157,16 @@ class Cactus:
         runtime._load_base(lib, generation)
         if runtime._active.get(generation) is self:
             return
+        runtime._active.pop(generation, None)
         if lib.cactus_init(self._system_text.encode("utf-8"), self._tools_json, self._tool_index_path) < 0:
-            runtime._active.pop(generation, None)
             raise RuntimeError(lib.cactus_last_error().decode("utf-8", "replace") or "cactus_init failed")
+        for text, max_new_tokens in self._history:
+            self._send(lib, text, max_new_tokens)
         runtime._active[generation] = self
-        if self._session is not None and lib.cactus_session_restore(self._session) < 0:
-            raise RuntimeError(lib.cactus_last_error().decode("utf-8", "replace"))
 
-    def _save(self, lib):
-        size = 1 << 16
-        while True:
-            buffer = ctypes.create_string_buffer(size)
-            if lib.cactus_session_save(buffer, size) >= 0:
-                self._session = buffer.value
-                return
-            needed = re.search(r"(\d+) bytes needed", lib.cactus_last_error().decode("utf-8", "replace"))
-            if not needed:
-                raise RuntimeError(lib.cactus_last_error().decode("utf-8", "replace"))
-            size = int(needed.group(1))
+    def _send(self, lib, text, max_new_tokens):
+        if lib.cactus_complete(text.encode("utf-8"), None, 0, max_new_tokens, self._buffer, len(self._buffer)) < 0:
+            raise RuntimeError(lib.cactus_last_error().decode("utf-8", "replace") or "cactus_complete failed")
 
     def _refresh_facts(self):
         facts = self._facts()
@@ -227,35 +218,16 @@ class Cactus:
         self._begin()
         if audio is not None:
             return self._complete_audio(audio, max_new_tokens, language, keywords, word_timestamps)
-        return self._turn("complete", text, max_new_tokens)
+        return self._turn(text, max_new_tokens)
 
     @synchronized
-    def tool_results(self, results, max_new_tokens: int = 512) -> dict:
-        """Answer the calls of the previous turn with their results, one per call."""
-        payload = json.dumps(to_jsonable_python(results, fallback=str))
-        return self._turn("tool_results", payload, max_new_tokens)
-
-    @synchronized
-    def _turn(self, operation, payload: str, max_new_tokens: int = 512) -> dict:
+    def _turn(self, text: str, max_new_tokens: int = 512) -> dict:
         self._bind()
         if self._worker is not None:
-            raw = getattr(self._worker, operation)(payload, max_new_tokens)
-        else:
-            lib = runtime._lib(self._generation)
-            encoded = payload.encode("utf-8")
-            if operation == "complete":
-                def call(lib, buffer):
-                    return lib.cactus_complete(encoded, None, 0, int(max_new_tokens), buffer, len(buffer))
-            else:
-                def call(lib, buffer):
-                    return lib.cactus_tool_results(encoded, int(max_new_tokens), buffer, len(buffer))
-            rc = call(lib, self._buffer)
-            if rc < 0:
-                error = lib.cactus_last_error().decode("utf-8", "replace")
-                raise RuntimeError(error or f"cactus_{operation} failed (code {rc})")
-            raw = self._buffer.value.decode("utf-8")
-            self._save(lib)
-        return self._response(raw)
+            return self._response(self._worker.complete(text, max_new_tokens))
+        self._send(runtime._lib(self._generation), text, int(max_new_tokens))
+        self._history.append((text, int(max_new_tokens)))
+        return self._response(self._buffer.value.decode("utf-8"))
 
     def _complete_audio(self, audio, max_new_tokens, language, keywords, word_timestamps):
         from .audio import _samples, _options
@@ -266,18 +238,16 @@ class Cactus:
             keywords = "\n".join(keywords)
         if self._worker is not None:
             packed = ctypes.string_at(samples, count * ctypes.sizeof(ctypes.c_float))
-            raw = self._worker.complete_audio(packed, _weights_path(), language, keywords, word_timestamps, max_new_tokens)
-        else:
-            speech = Whistle()
-            lib = speech._bind()
-            language, keywords = _options(language, keywords)
-            lib.cactus_set_audio(language, keywords, int(bool(word_timestamps)))
-            code = lib.cactus_complete(None, samples, count, int(max_new_tokens), self._buffer, len(self._buffer))
-            if code < 0:
-                raise RuntimeError(lib.cactus_last_error().decode("utf-8", "replace"))
-            raw = self._buffer.value.decode("utf-8")
-            self._save(lib)
-        return self._response(raw)
+            return self._response(self._worker.complete_audio(packed, _weights_path(), language, keywords,
+                                                              word_timestamps, max_new_tokens))
+        lib = Whistle()._bind()
+        language, keywords = _options(language, keywords)
+        lib.cactus_set_audio(language, keywords, int(bool(word_timestamps)))
+        if lib.cactus_complete(None, samples, count, int(max_new_tokens), self._buffer, len(self._buffer)) < 0:
+            raise RuntimeError(lib.cactus_last_error().decode("utf-8", "replace"))
+        response = self._response(self._buffer.value.decode("utf-8"))
+        self._history.append((response.get("audio_text", ""), int(max_new_tokens)))
+        return response
 
     def _response(self, raw):
         try:
@@ -308,10 +278,9 @@ class Cactus:
     def run(self, query: str = "", max_steps: int = 8,
             max_new_tokens: int = 512, strict: bool = True) -> dict:
         """Run the agentic loop; async tools of one run share one event loop."""
-        return _on_own_loop(self.arun(query, max_steps, max_new_tokens, strict))
+        return _on_own_loop(self._run(query, max_steps, max_new_tokens, strict))
 
-    async def arun(self, query: str = "", max_steps: int = 8,
-                   max_new_tokens: int = 512, strict: bool = True) -> dict:
+    async def _run(self, query, max_steps, max_new_tokens, strict):
         _track("run", self._track_props())
         response = self._complete(query, max_new_tokens)
         executed = []
@@ -343,7 +312,7 @@ class Cactus:
                 except Exception as exc:
                     results.append({"error": error_text(exc)})
             executed.extend(results)
-            response = self.tool_results(results, max_new_tokens)
+            response = self._turn(json.dumps(to_jsonable_python(results, fallback=str)), max_new_tokens)
         if stop is None:
             pending = response.get("type") == "call" and response.get("function_calls")
             stop = "truncated" if response.get("error_code") == "truncated" else "max_steps" if pending else "done"
@@ -359,7 +328,7 @@ class Cactus:
 
     @synchronized
     def reset(self):
-        self._session = None
+        self._history.clear()
         self._turns = 0
         self._refresh_facts()
         self._bind()

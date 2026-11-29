@@ -29,16 +29,6 @@ class _Stub:
     def cactus_complete(self, text, *args):
         return self._answer("complete", text, args[-2])
 
-    def cactus_tool_results(self, results, max_new_tokens, buffer, size):
-        return self._answer("tool_results", results, buffer)
-
-    def cactus_session_save(self, buffer, size):
-        buffer.value = b"{}"
-        return 0
-
-    def cactus_session_restore(self, session):
-        return 0
-
     def cactus_reset(self):
         self.calls.append("reset")
 
@@ -109,7 +99,7 @@ def test_run_refuses_ungrounded_calls_unless_strict_is_off(stub):
     response = agent.run("bill someone on 5th September 2031")
 
     assert response["results"] == [{"error": "ungrounded vendor"}]
-    assert stub.calls[-1] == ("tool_results", json.dumps([{"error": "ungrounded vendor"}]))
+    assert stub.calls[-1] == ("complete", json.dumps([{"error": "ungrounded vendor"}]))
 
     stub.envelopes = [_call("Invoice", {"vendor": "Globex", "due_date": "2031-09-05"}, ["Invoice.vendor"]), _DONE]
     agent.reset()
@@ -186,24 +176,36 @@ def test_run_works_inside_a_running_event_loop(stub):
 
     async def main():
         stub.envelopes = [_call("fetch", {"url": "a"}), _DONE]
-        agent = cactus.Needle(tools=[fetch])
-        return agent.run("fetch a"), await cactus.Needle(tools=[fetch]).arun("fetch a")
+        return cactus.Needle(tools=[fetch]).run("fetch a")
 
-    synchronous, awaited = asyncio.run(main())
-    assert synchronous["results"] == ["ok"] and awaited["stop_reason"] == "done"
+    assert asyncio.run(main())["results"] == ["ok"]
 
 
-def test_tool_results_are_sent_as_tool_results(stub):
+def test_an_agent_replays_its_conversation_after_another_agent_ran(stub):
     import cactus
 
     stub.envelopes = [_call("Invoice", {"vendor": "Acme", "due_date": "2031-09-05"}), _DONE]
-    agent = cactus.Needle(tools=[Invoice])
+    agent = cactus.Needle(tools=[Invoice], auto_date=False)
     agent.complete("bill Acme")
-    agent.tool_results([{"id": 42}])
-    agent.complete("42")
+    agent.complete('[{"id": 42}]')
+    cactus.Needle(tools=[Invoice], system="other", auto_date=False).complete("hi")
+    agent.complete("and Globex")
 
-    assert [c[0] for c in stub.calls if c != "reset"][-3:] == ["complete", "tool_results", "complete"]
-    assert stub.calls[-2] == ("tool_results", '[{"id": 42}]')
+    assert [c for c in stub.calls if c != "reset"][-4:] == [
+        ("init", ""), ("complete", "bill Acme"), ("complete", '[{"id": 42}]'), ("complete", "and Globex")]
+
+
+def test_a_reset_agent_replays_nothing(stub):
+    import cactus
+
+    stub.envelopes = [_DONE]
+    agent = cactus.Needle(tools=[Invoice], auto_date=False)
+    agent.complete("bill Acme")
+    agent.reset()
+    cactus.Needle(tools=[Invoice], system="other", auto_date=False).complete("hi")
+    agent.complete("new query")
+
+    assert [c for c in stub.calls if c != "reset"][-2:] == [("init", ""), ("complete", "new query")]
 
 
 def test_the_date_fact_is_taken_when_a_conversation_starts(stub, monkeypatch):

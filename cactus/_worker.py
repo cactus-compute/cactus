@@ -115,14 +115,6 @@ def _child():
                         "status": "ok",
                         "response": output.value.decode("utf-8"),
                     })
-            elif operation == "tool_results":
-                code = lib.cactus_tool_results(request["results"].encode("utf-8"), int(request["max_new_tokens"]),
-                                               output, len(output))
-                if code < 0:
-                    _write_message(protocol, {"status": "error", "message": lib.cactus_last_error().decode("utf-8", "replace")
-                                              or f"cactus_tool_results failed (code {code})"})
-                else:
-                    _write_message(protocol, {"status": "ok", "response": output.value.decode("utf-8")})
             elif operation == "embed":
                 text = request["text"].encode("utf-8")
                 dim = lib.cactus_embed(text, None, 0, None, 0)
@@ -260,13 +252,6 @@ class FineTuneWorker:
         return self._request({
             "operation": "complete",
             "text": text,
-            "max_new_tokens": int(max_new_tokens),
-        })["response"]
-
-    def tool_results(self, results, max_new_tokens):
-        return self._request({
-            "operation": "tool_results",
-            "results": results,
             "max_new_tokens": int(max_new_tokens),
         })["response"]
 
