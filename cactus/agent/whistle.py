@@ -14,10 +14,8 @@ LANGUAGES = ("en", "de", "fr", "es", "it", "nl", "pl")
 OUTPUT_BYTES_PER_SECOND = 4096
 
 _loaded = None
-# One live stream at a time. A plain lock, not the runtime's thread-owned one, so
-# whichever thread resumes or closes the stream generator can release it.
-_stream = threading.Lock()
-_streaming = None
+_streaming = False
+_idle = threading.Condition(lock)
 
 
 def _weights_path():
@@ -75,7 +73,7 @@ class Whistle:
         lib = _lib()
         if _loaded == self.weights:
             return lib
-        if _streaming is not None:
+        if _streaming:
             raise RuntimeError("a Whistle stream is running on other weights; finish it before loading these")
         with open(self.weights, "rb") as handle:
             data = handle.read()
@@ -113,31 +111,35 @@ class Whistle:
         chunks are 16 kHz mono float sample buffers, about a second each, with no limit on the total. Each dict has the
         "text" and "words" committed by that chunk, with times from the start of the stream, the unconfirmed "pending"
         tail, the "language", the seconds "received" and the "pass_ms" it took. Join the texts with a space.
+        Other calls run between chunks and the chunks can be pulled from any thread. One stream runs at a time, a
+        second one waits for it, and loading other weights while it runs raises.
         """
         global _streaming
-        with _stream:
-            with lock:
-                lib = self._bind()
-                _streaming = self.weights
-            language, keywords = _options(language, keywords)
-            stopped = False
-            try:
-                for chunk in chunks:
-                    samples, count = _samples(chunk)
-                    with lock:
-                        self._reserve(count // SAMPLE_RATE * OUTPUT_BYTES_PER_SECOND)
-                        result = self._result(lib.cactus_stream_transcribe_process(samples, count, language, keywords,
-                                                                                   self._buffer, len(self._buffer)))
-                    yield result
-                with lock:
-                    result = self._result(lib.cactus_stream_transcribe_stop(self._buffer, len(self._buffer)))
-                stopped = True
-                yield result
-            finally:
-                with lock:
-                    if not stopped:
-                        lib.cactus_stream_transcribe_stop(self._buffer, len(self._buffer))
-                    _streaming = None
+        language, keywords = _options(language, keywords)
+        with lock:
+            _idle.wait_for(lambda: not _streaming)
+            self._bind()
+            _streaming = True
+        try:
+            for chunk in chunks:
+                yield self._feed(chunk, language, keywords)
+        finally:
+            tail = self._stop()
+        yield tail
+
+    @synchronized
+    def _feed(self, chunk, language, keywords):
+        samples, count = _samples(chunk)
+        self._reserve(count // SAMPLE_RATE * OUTPUT_BYTES_PER_SECOND)
+        return self._result(_lib().cactus_stream_transcribe_process(samples, count, language, keywords, self._buffer,
+                                                                    len(self._buffer)))
+
+    @synchronized
+    def _stop(self):
+        global _streaming
+        _streaming = False
+        _idle.notify_all()
+        return self._result(_lib().cactus_stream_transcribe_stop(self._buffer, len(self._buffer)))
 
     @synchronized
     def embed(self, audio) -> list[float]:

@@ -458,13 +458,14 @@ def test_stream_raises_the_engine_error(monkeypatch):
 
 @pytest.fixture
 def own_lock(monkeypatch):
-    """A runtime lock of the test's own, so one a test leaves held cannot hang the next."""
     import threading
     from cactus.agent import whistle
 
     fresh = threading.RLock()
     monkeypatch.setattr(runtime, "lock", fresh)
     monkeypatch.setattr(whistle, "lock", fresh)
+    monkeypatch.setattr(whistle, "_idle", threading.Condition(fresh))
+    monkeypatch.setattr(whistle, "_streaming", False)
 
 
 def _engine_free():
@@ -503,6 +504,35 @@ def test_a_live_stream_lets_other_threads_use_the_engine_between_chunks(monkeypa
     with ThreadPoolExecutor(1) as other:
         assert other.submit(_engine_free).result(timeout=10)
     assert [step["text"] for step in live] == ["2", "tail"]
+
+
+def test_a_second_stream_waits_for_the_first(monkeypatch, own_lock):
+    from concurrent.futures import ThreadPoolExecutor, wait
+    from cactus.agent import whistle
+
+    engine = _StreamEngine()
+    monkeypatch.setattr(whistle, "_lib", lambda: engine)
+    monkeypatch.setattr(whistle, "_loaded", None)
+    model = whistle.Whistle(weights=__file__)
+    first = model.stream([[0.0] * 3])
+    next(first)
+
+    with ThreadPoolExecutor(1) as other:
+        second = other.submit(lambda: [step["text"] for step in model.stream([[0.0] * 2])])
+        assert not wait([second], timeout=0.2).done
+        assert [step["text"] for step in first] == ["tail"]
+        assert second.result(timeout=10) == ["2", "tail"]
+    assert engine.calls == [("feed", 3, None, None), ("finish",), ("feed", 2, None, None), ("finish",)]
+
+
+def test_a_stream_that_fails_to_start_leaves_no_stream_running(monkeypatch, own_lock):
+    from cactus.agent import whistle
+
+    monkeypatch.setattr(whistle, "_lib", lambda: _StreamEngine())
+    monkeypatch.setattr(whistle, "_loaded", None)
+    with pytest.raises(TypeError):
+        list(whistle.Whistle(weights=__file__).stream([[0.0]], keywords=[1]))
+    assert not whistle._streaming
 
 
 def test_other_weights_cannot_load_over_a_live_stream(monkeypatch, tmp_path, own_lock):
