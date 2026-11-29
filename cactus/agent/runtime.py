@@ -1,6 +1,8 @@
 """The shared Cactus engine and its C ABI."""
 import ctypes
+import json
 import os
+import re
 import warnings
 from functools import wraps
 import threading
@@ -24,6 +26,7 @@ def bind(lib):
         "models": ([], integer),
         "last_error": ([], text),
         "init": ([text, text, text], integer),
+        "render": ([text, text, text, text, integer], integer),
         "complete": ([text, samples, integer, integer, text, integer], integer),
         "set_audio": ([text, text, integer], None),
         "set_threads": ([integer], None),
@@ -121,3 +124,19 @@ def _lib(generation=3):
         _lib_handles[3] = bind(_load_cdll(3))
         _lib_handles[3].cactus_set_threads(_threads)
     return _lib_handles[3]
+
+
+@synchronized
+def render(system, tools_json, calls_json):
+    lib = _lib(3)
+    size = 1 << 16
+    while True:
+        buffer = ctypes.create_string_buffer(size)
+        if lib.cactus_render(system.encode("utf-8"), tools_json.encode("utf-8"), calls_json.encode("utf-8"),
+                             buffer, size) >= 0:
+            return json.loads(buffer.value.decode("utf-8"))
+        error = lib.cactus_last_error().decode("utf-8", "replace")
+        needed = re.search(r"(\d+) bytes needed", error)
+        if not needed:
+            raise ValueError(error)
+        size = int(needed.group(1))

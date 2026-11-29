@@ -1,4 +1,5 @@
 import concurrent.futures
+import functools
 import json
 import os
 
@@ -14,7 +15,7 @@ if sys.platform == "darwin":
 import numpy as np
 
 from .tokenizer import (
-    get_tokenizer, BOS_ID, EOS_ID, PAD_ID,
+    get_tokenizer, encode_pieces, BOS_ID, EOS_ID, PAD_ID,
     IM_START, IM_END, THINK_START, THINK_END,
     TOOLS_START, TOOLS_END, TOOL_CALL_START, TOOL_CALL_END,
 )
@@ -196,30 +197,36 @@ def generate_main(args):
         raise SystemExit("pass --tools <schemas.json> or --augment <data.jsonl>")
 
 
+@functools.lru_cache(maxsize=4096)
+def _render(system, tools_json, answers_json):
+    from ..agent import runtime
+    return runtime.render(system, tools_json, answers_json)
+
+
 def render_example(example):
     tools = example.get("tools", [])
     tools_json = tools if isinstance(tools, str) else json.dumps(tools, separators=(",", ":"), ensure_ascii=False)
     answers = example.get("answers", example.get("function_calls", []))
     answers_json = answers if isinstance(answers, str) else json.dumps(answers, separators=(",", ":"), ensure_ascii=False)
+    rendered = _render((example.get("system") or "").strip(), tools_json, answers_json)
+    head = IM_START + "system\n" + rendered["system"] + IM_END + "\n" if rendered["system"] else ""
+    head += IM_START + "user"
+    if rendered["tools"]:
+        head += "\n" + TOOLS_START + rendered["tools"] + TOOLS_END
+    turn = "\n" + example["query"] + IM_END + "\n" + IM_START + "assistant\n"
     reasoning = (example.get("reasoning") or "").strip()
-    system = (example.get("system") or "").strip()
-    prefix = IM_START + "system\n" + system + IM_END + "\n" if system else ""
-    prompt = (prefix + IM_START + "user\n" + TOOLS_START + tools_json + TOOLS_END + "\n"
-              + example["query"] + IM_END + "\n" + IM_START + "assistant\n")
     think = THINK_START + "\n" + reasoning + "\n" + THINK_END + "\n" if reasoning else ""
-    target = think + TOOL_CALL_START + answers_json + TOOL_CALL_END + IM_END
-    return prompt, target
+    target = think + TOOL_CALL_START + rendered["calls"] + TOOL_CALL_END + IM_END
+    return (head, turn), target, rendered["valid"]
 
 
-def _encode(tokenizer, example, max_len):
-    prompt, target = render_example(example)
-    prompt_ids = tokenizer.encode(prompt)
+def _encode(tokenizer, example):
+    pieces, target, _ = render_example(example)
+    prompt_ids = encode_pieces(tokenizer, pieces)
     target_ids = tokenizer.encode(target)
     ids = [BOS_ID] + prompt_ids + target_ids + [EOS_ID]
     mask = [0.0] * (1 + len(prompt_ids)) + [1.0] * (len(target_ids) + 1)
-    ids, mask = ids[:max_len], mask[:max_len]
-    pad = max_len - len(ids)
-    return ids + [PAD_ID] * pad, mask + [0.0] * pad
+    return ids, mask
 
 
 def from_chat(example):
@@ -250,28 +257,41 @@ def from_chat(example):
 
 
 def read_examples(path, report=False):
-    skipped = 0
+    skipped = invalid = 0
     with open(path, encoding="utf-8") as handle:
-        for line in handle:
+        for number, line in enumerate(handle, 1):
             line = line.strip()
             if not line:
                 continue
-            example = json.loads(line)
-            if "query" not in example:
-                example = from_chat(example)
+            try:
+                example = json.loads(line)
+            except json.JSONDecodeError as exc:
+                raise ValueError(f"{path}:{number}: not a JSON object ({exc.msg})") from None
+            if not isinstance(example, dict):
+                raise ValueError(f"{path}:{number}: not a JSON object")
+            try:
+                if "query" not in example:
+                    example = from_chat(example)
+                valid = example is not None and render_example(example)[2]
+            except (ValueError, TypeError, AttributeError, KeyError) as exc:
+                raise ValueError(f"{path}:{number}: {exc}") from None
             if example is None:
                 skipped += 1
+                continue
+            if not valid:
+                invalid += 1
                 continue
             yield example
     if skipped and report:
         print(f"  skipped {skipped} line(s) that are neither query/answers nor single-turn chat format")
+    if invalid and report:
+        print(f"  skipped {invalid} example(s) whose answers do not match their tools' schemas")
 
 
 def fit_max_len(path, tokenizer, cap):
     longest = 0
     for example in read_examples(path):
-        prompt, target = render_example(example)
-        longest = max(longest, len(tokenizer.encode(prompt)) + len(tokenizer.encode(target)) + 2)
+        longest = max(longest, len(_encode(tokenizer, example)[0]))
     bucket = 128
     while bucket < min(longest, cap):
         bucket *= 2
@@ -279,16 +299,22 @@ def fit_max_len(path, tokenizer, cap):
 
 
 def load_jsonl(path, tokenizer, max_len):
-    seqs, masks = [], []
+    seqs, masks, long = [], [], 0
     for example in read_examples(path, report=True):
-        ids, mask = _encode(tokenizer, example, max_len)
-        seqs.append(ids)
-        masks.append(mask)
+        ids, mask = _encode(tokenizer, example)
+        if len(ids) > max_len:
+            long += 1
+            continue
+        pad = max_len - len(ids)
+        seqs.append(ids + [PAD_ID] * pad)
+        masks.append(mask + [0.0] * pad)
+    if long:
+        print(f"  skipped {long} example(s) longer than {max_len} tokens")
     return np.array(seqs, np.int32), np.array(masks, np.float32)
 
 
 def rung(params, config, layers):
-    from .architecture import ladder_config, ladder_slice
+    from .config import ladder_config, ladder_slice
 
     fields = dict(config.__dict__)
     fields.update(ladder_depths=(), ladder_sample=False, ladder_widths=())
@@ -350,8 +376,17 @@ def _calls_of(text):
         return None
     if not isinstance(calls, list):
         return None
-    return [(str(c.get("name")), json.dumps(c.get("arguments") or {}, sort_keys=True))
-            for c in calls if isinstance(c, dict)]
+    return [(str(c.get("name")), _value(c.get("arguments") or {})) for c in calls if isinstance(c, dict)]
+
+
+def _value(value):
+    if isinstance(value, bool) or value is None or isinstance(value, str):
+        return value
+    if isinstance(value, (int, float)):
+        return ("number", float(value))
+    if isinstance(value, list):
+        return tuple(_value(item) for item in value)
+    return tuple(sorted((key, _value(item)) for key, item in value.items()))
 
 
 def _score_quantised(model, params, lora, scale, tokenizer, data_path, n_val, rng_seed=0):
@@ -372,12 +407,10 @@ def _score_quantised(model, params, lora, scale, tokenizer, data_path, n_val, rn
     merged = cq_ste_params(merge_lora(params, lora, scale), WEIGHT_BITS)
     correct = 0
     for example in held:
-        prompt, _ = render_example({**example, "answers": []})
-        text = generate(model, merged, tokenizer, prompt, max_new_tokens=96,
+        pieces, target, _ = render_example(example)
+        text = generate(model, merged, tokenizer, pieces, max_new_tokens=96,
                         temperature=0.0, stream=False)
-        want = _calls_of(TOOL_CALL_START + json.dumps(
-            example.get("answers", []), separators=(",", ":")) + TOOL_CALL_END)
-        correct += _calls_of(text) == want
+        correct += _calls_of(text) == _calls_of(target)
     return correct, len(held)
 
 
@@ -415,7 +448,7 @@ def finetune_local(args, progress=None):
     max_len = fit_max_len(data_path, tokenizer, args.max_len)
     seqs, masks = load_jsonl(data_path, tokenizer, max_len)
     if len(seqs) == 0:
-        raise SystemExit("no usable examples in " + data_path)
+        raise SystemExit(f"no usable examples in {data_path} fit in --max-len {args.max_len} tokens")
     emit(f"  {'data':<9} {len(seqs)} examples  seq_len {max_len}  cap {args.max_len}")
 
     model = SimpleAttentionNetwork(config)

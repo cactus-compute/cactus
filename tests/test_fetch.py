@@ -4,8 +4,6 @@ import sys
 import pytest
 
 def test_lib_path_env_override(tmp_path, monkeypatch):
-    import cactus
-
     fake = tmp_path / "libcactus.dylib"
     fake.write_bytes(b"x")
     monkeypatch.setenv("CACTUS_LIB_PATH", str(fake))
@@ -13,7 +11,6 @@ def test_lib_path_env_override(tmp_path, monkeypatch):
 
 
 def test_legacy_generation_is_rejected_before_loading(monkeypatch):
-    import cactus
     monkeypatch.setenv("CACTUS_LIB_PATH", "/tmp/legacy.so")
     with pytest.raises(ValueError, match="legacy branch"):
         runtime._library_path(2)
@@ -275,6 +272,21 @@ def test_platform_tag_names_only_the_architectures_the_engine_is_built_for(monke
             fetch._platform_tag()
 
 
+def test_32_bit_python_on_a_64_bit_system_is_refused(monkeypatch):
+    import platform
+    from cactus.agent import fetch
+
+    monkeypatch.setattr(fetch, "_is_musl", lambda: False)
+    monkeypatch.setattr(fetch, "_is_android", lambda: False)
+    monkeypatch.setattr(sys, "maxsize", 2**31 - 1)
+    for system, machine in (("linux", "aarch64"), ("linux", "x86_64"), ("win32", "AMD64"),
+                            ("win32", "ARM64")):
+        monkeypatch.setattr(sys, "platform", system)
+        monkeypatch.setattr(platform, "machine", lambda machine=machine: machine)
+        with pytest.raises(RuntimeError, match=f"32-bit Python on .* on {machine};.*CACTUS_LIB_PATH"):
+            fetch._platform_tag()
+
+
 def test_other_libc_tag_swaps_families(monkeypatch):
     from cactus.agent import fetch
 
@@ -288,7 +300,6 @@ def test_other_libc_tag_swaps_families(monkeypatch):
 
 def test_engine_load_falls_back_to_the_other_libc(monkeypatch, tmp_path):
     import ctypes
-    import cactus
     from cactus.agent import fetch
 
     good = tmp_path / "musl" / "libcactus.so"

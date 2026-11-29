@@ -60,8 +60,6 @@ class _WorkerStub:
 
 @pytest.fixture
 def engine(monkeypatch, tmp_path):
-    import cactus
-
     calls = []
     stubs = {2: _Stub(calls), 3: _Stub(calls)}
     monkeypatch.setattr(runtime, "_lib", lambda generation=3: stubs[generation])
@@ -218,33 +216,10 @@ def test_two_finetunes_use_independent_workers(engine, tuned, tmp_path):
     second.close()
 
 
-def test_extraction_rejects_fabricated_temporal_year():
-    import datetime
-    import cactus
-    import pydantic
-
-    class Invoice(pydantic.BaseModel):
-        due_date: datetime.datetime
-
-    response = {"validation": {"ungrounded": ["Invoice.due_date"]}}
-    correct = {"due_date": "2034-09-05T00:00:00Z"}
-    grounding._validate_extraction("due on 5th September 2034", Invoice,
-                                correct, response)
-
-    fabricated = {"due_date": "2024-09-05T00:00:00Z"}
+def test_extraction_rejects_values_the_engine_reports_ungrounded():
+    grounding._validate_extraction({"validation": {"ungrounded": []}})
     with pytest.raises(grounding.ExtractionValidationError, match="due_date"):
-        grounding._validate_extraction("due on 5th September 2034", Invoice,
-                                    fabricated, response)
-
-    with pytest.raises(grounding.ExtractionValidationError, match="due_date"):
-        grounding._validate_extraction(
-            "due on 5th September 42", Invoice,
-            {"due_date": "2026-09-05T00:00:00Z"}, response)
-
-    assert grounding._source_years("due September 5, 2034") == {2034}
-    assert grounding._source_years("due September 5") == set()
-    assert grounding._source_years("due 5th September 42") == {42}
-    assert grounding._source_years("Invoice 42 is due tomorrow at 5") == set()
+        grounding._validate_extraction({"validation": {"ungrounded": ["Invoice.due_date"]}})
 
 
 def test_tool_index_path_takes_a_path_object(engine, tmp_path):
@@ -361,7 +336,7 @@ def test_agent_extract_without_system_facts_sends_none_when_autodate_disabled(en
     assert seen["system"] is None
 
 
-def test_agent_extract_without_system_facts_carries_date_line(engine, monkeypatch):
+def test_agent_extract_without_system_facts_passes_none(engine, monkeypatch):
     import cactus
 
     seen = {}
@@ -370,8 +345,7 @@ def test_agent_extract_without_system_facts_carries_date_line(engine, monkeypatc
         lambda text, schema, system=None, **kwargs: seen.update(system=system))
     cactus.Needle(tools="[]").extract("anything", {"type": "object"})
 
-    assert seen["system"] is not None
-    assert seen["system"].startswith("date: ")
+    assert seen["system"] is None
 
 
 def test_agent_extract_still_carries_weights_strict_and_generation(engine, tuned, monkeypatch):
@@ -390,5 +364,4 @@ def test_agent_extract_still_carries_weights_strict_and_generation(engine, tuned
     assert seen["weights"] == tuned
     assert seen["strict"] is False
     assert seen["generation"] == agent._generation
-    assert "device: phone" in seen["system"]
-    assert seen["system"].startswith("date: ")
+    assert seen["system"] == "device: phone"

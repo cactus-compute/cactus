@@ -144,11 +144,6 @@ def _reduces_second_last(path):
     return key == "kernel" or key.startswith("mhc_phi")
 
 
-def cq_quantize_params(params, bits, group_size=128):
-    return _map_quant_leaves(
-        params, lambda w, i: cq_quantize(w, bits, group_size))
-
-
 AB_KEY = "ab_scales"
 
 
@@ -191,18 +186,6 @@ def leaf_name(path):
         for p in path
         if hasattr(p, "key") or hasattr(p, "idx")
     )
-
-
-def quant_leaf_names(params):
-    out = []
-
-    def visit(path, leaf):
-        if _is_quant_leaf(path, leaf):
-            out.append((leaf_name(path), int(np.prod(leaf.shape))))
-        return leaf
-
-    jax.tree_util.tree_map_with_path(visit, params)
-    return out
 
 
 def cq_ste(w, bits, group_size=CQ_GROUP_SIZE):

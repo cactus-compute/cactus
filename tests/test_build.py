@@ -43,7 +43,8 @@ def test_load_checkpoint_drops_the_mtp_block(tiny_checkpoint, tmp_path):
 def test_export_round_trips_a_projection(tiny_checkpoint, tmp_path):
     import numpy as np
     from cactus.model.export import write_export, read_export
-    from cactus.model.architecture import TransformerConfig, effective_kv_window
+    from cactus.model.architecture import effective_kv_window
+    from cactus.model.config import TransformerConfig
     from cactus.model.tokenizer import get_tokenizer
     from cactus.model.checkpoints import read_checkpoint
 

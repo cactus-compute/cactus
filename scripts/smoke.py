@@ -52,6 +52,13 @@ with Cactus(weights=fetch.fetch_weights(), tools=[set_thermostat], auto_date=Fal
     assert "audio_text" in custom.complete(audio=silence, language="en", max_new_tokens=16)
     custom.reset()
     check_text(custom)
+    try:
+        custom.complete(audio=silence, language="en", max_new_tokens=16)
+    except RuntimeError as error:
+        assert "waiting for their results" in str(error), error
+    else:
+        raise AssertionError("a clip in place of the results was answered")
+    custom.complete(json.dumps([{"temperature": 21}]), max_new_tokens=32)
     assert "audio_text" in custom.complete(audio=silence, language="en", max_new_tokens=16)
 assert runtime._lib().cactus_models() == 7
 assert "jax" not in sys.modules

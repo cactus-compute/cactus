@@ -1,6 +1,6 @@
 [project]
 name = "cactus-compute"
-version = "4.2.0"
+version = "4.3.0"
 description = "Local voice, vision, agents and quantized language-model inference."
 requires-python = ">=3.9"
 readme = "README.md"
@@ -8,6 +8,7 @@ license = { text = "Apache-2.0" }
 dependencies = [
     "huggingface_hub",
     "Pillow>=10",
+    "pydantic>=2.11",
 ]
 
 [project.optional-dependencies]
@@ -31,7 +32,7 @@ metal = [
 ]
 mic = ["numpy", "soxr", "sounddevice"]
 compare = ["openai-whisper", "moonshine-voice"]
-test = ["pytest", "pydantic"]
+test = ["pytest"]
 # mlx-cpu (the CPU backend Linux needs) is gated to Linux by mlx itself; macOS gets mlx + Metal.
 mlx = [
     "mlx[cpu]",

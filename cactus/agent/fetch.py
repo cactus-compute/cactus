@@ -11,9 +11,9 @@ import zipfile
 WHISTLE = "whistle"
 MIRAGE = "mirage"
 ENGINE_REPO = "Cactus-Compute/cactus"
-ENGINE_VERSION = "4.1.4"
-ENGINE_REVISION = "f4ab2741203a282c6e7b89983de2b5e5b2e805a8"
-MANIFEST_SHA256 = "ab948753f08e54d2b24dd04830dcb984885524ab3bd1e9da3bf207276ab62eb6"
+ENGINE_VERSION = "4.2.2"
+ENGINE_REVISION = "7a7cdaecce37d83bea9060a1b8be81daba02c00c"
+MANIFEST_SHA256 = "bf121e6c66e933b0a310d39e36606509aff1e1aa4ff63aa7544683ee32b5e1a7"
 MODEL_REPOS = {3: "Cactus-Compute/needle3", WHISTLE: "Cactus-Compute/whistle", MIRAGE: "Cactus-Compute/mirage"}
 MODEL_REVISIONS = {
     3: "d6c7d6a2e9655505e0f8e23339356dd1705900eb",
@@ -119,15 +119,14 @@ def _platform_tag():
             "builds ship a static library and the cactus CLI (cactus download android-arm64), "
             "not a shared library for ctypes; to use the Python API here, build a shared "
             "libcactus for Bionic and point CACTUS_LIB_PATH at it.")
-    arch = _ENGINE_ARCHES.get(machine)
+    bits = 64 if sys.maxsize > 2**32 else 32
+    arch = _ENGINE_ARCHES.get(machine) if bits == 64 else None
     if arch is None:
-
-
         system = "Windows" if sys.platform == "win32" else "Linux"
         raise RuntimeError(
-            f"no Cactus engine is published for {system} on {platform.machine() or 'this machine'}; "
-            "the engine builds are for x86_64 and arm64. Build libcactus for this machine "
-            "and point CACTUS_LIB_PATH at it.")
+            f"no Cactus engine is published for {bits}-bit Python on {system} on "
+            f"{platform.machine() or 'this machine'}; the engine builds are for 64-bit Python on "
+            "x86_64 and arm64. Build libcactus for this Python and point CACTUS_LIB_PATH at it.")
     if sys.platform == "win32":
         return "win_arm64" if arch == "aarch64" else "win_amd64"
     family = "musllinux_1_2_" if _is_musl() else "manylinux2014_"
@@ -142,11 +141,6 @@ def other_libc_tag():
     if tag.startswith("musllinux_1_2_"):
         return tag.replace("musllinux_1_2_", "manylinux2014_")
     return None
-
-
-def engine_repo(generation=3):
-    _engine(generation)
-    return ENGINE_REPO
 
 
 def engine_version(generation=3):

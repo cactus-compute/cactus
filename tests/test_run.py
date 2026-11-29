@@ -1,4 +1,6 @@
 import pickle
+
+from conftest import requires_engine
 import pytest
 import argparse
 import json
@@ -110,24 +112,25 @@ def test_read_adapter_rejects_pickle_disguised_as_safetensors(tmp_path):
 def test_build_prompt_passthrough_without_tools():
     from cactus.model.run import build_prompt
 
-    assert build_prompt("hello world") == "hello world"
-    assert build_prompt("hello world", tools=[]) == "hello world"
-    assert build_prompt("hello world", tools=None) == "hello world"
+    assert build_prompt("hello world") == ("hello world",)
+    assert build_prompt("hello world", tools=[]) == ("hello world",)
+    assert build_prompt("hello world", tools=None) == ("hello world",)
 
 
+@requires_engine
 def test_build_prompt_matches_training_template():
     from cactus.model.finetune import render_example
     from cactus.model.run import build_prompt
     from cactus.model.tokenizer import IM_START, TOOLS_START
 
     tools = [{"name": "f", "parameters": {"type": "object", "properties": {}}}]
-    expected, _ = render_example({"query": "do the thing", "tools": tools})
+    expected, _, _ = render_example({"query": "do the thing", "tools": tools})
     out = build_prompt("do the thing", tools=tools)
 
     assert out == expected
-    assert IM_START in out
-    assert TOOLS_START in out
-    assert "do the thing" in out
+    assert IM_START in out[0]
+    assert TOOLS_START in out[0]
+    assert "do the thing" in out[1]
 
 
 def test_needle2_checkpoint_is_rejected_with_a_version_hint(tmp_path):

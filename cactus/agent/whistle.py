@@ -9,7 +9,6 @@ import threading
 from .runtime import synchronized, lock
 
 from .audio import SAMPLE_RATE, _options, _samples
-from .audio import _read_wav as _read_wav
 LANGUAGES = ("en", "de", "fr", "es", "it", "nl", "pl")
 OUTPUT_BYTES_PER_SECOND = 4096
 

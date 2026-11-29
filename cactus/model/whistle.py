@@ -10,10 +10,11 @@ import flax.linen as nn
 
 from . import quantize as _quantize
 from .architecture import (
-    DTYPE_MAP, ENGRAM_CONV_TAPS, Engram, HadamardMLP, MultiHeadAttention, TransformerConfig, ZCRMSNorm,
-    _aq, _mask_diag, _res_identity_init, _rms_unit, _sinkhorn, default_init, engram_geometry,
+    ENGRAM_CONV_TAPS, Engram, HadamardMLP, MultiHeadAttention, ZCRMSNorm,
+    _aq, _mask_diag, _res_identity_init, _rms_unit, _sinkhorn, default_init,
     engram_indices, make_causal_mask, precompute_rope_freqs, residual_init,
 )
+from .config import DTYPE_MAP, TransformerConfig, engram_geometry
 
 LANGUAGES = ("en", "de", "fr", "es", "it", "nl", "pl")
 

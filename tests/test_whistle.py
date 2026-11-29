@@ -42,7 +42,6 @@ def test_speech_weights_come_from_their_own_repo(tmp_path, monkeypatch):
     from cactus.agent import fetch
 
     assert fetch.MODEL_REPOS[fetch.WHISTLE] == "Cactus-Compute/whistle"
-    assert fetch.engine_repo(fetch.WHISTLE) == fetch.engine_repo(3)
     monkeypatch.setattr(os.path, "expanduser", lambda path: str(tmp_path))
     monkeypatch.setattr(cactus, "__file__", str(tmp_path / "package" / "__init__.py"))
     monkeypatch.setattr(fetch, "_register_download", lambda generation: None)
@@ -167,7 +166,7 @@ def _write_wav(path, samples, rate, channels=1, width=2):
 
 @pytest.mark.parametrize("rate,channels,width", [(16000, 1, 2), (8000, 1, 2), (44100, 2, 2), (16000, 1, 1), (22050, 2, 3), (48000, 1, 4)])
 def test_wav_files_become_16k_mono_floats(tmp_path, rate, channels, width):
-    from cactus.agent.whistle import _read_wav
+    from cactus.agent.audio import _read_wav
 
     if rate != 16000:
         pytest.importorskip("soxr")
@@ -194,7 +193,7 @@ def _riff(tag, channels, rate, width, payload, extensible=False, before=b"", aft
 
 @pytest.mark.parametrize("numpy_available", [True, False])
 def test_float_and_extensible_wav_files_read_like_pcm(tmp_path, monkeypatch, numpy_available):
-    from cactus.agent.whistle import _read_wav
+    from cactus.agent.audio import _read_wav
 
     if not numpy_available:
         monkeypatch.setitem(sys.modules, "numpy", None)
@@ -213,7 +212,7 @@ def test_float_and_extensible_wav_files_read_like_pcm(tmp_path, monkeypatch, num
 
 
 def test_files_that_are_not_pcm_or_float_wav_fail(tmp_path):
-    from cactus.agent.whistle import _read_wav
+    from cactus.agent.audio import _read_wav
 
     path = tmp_path / "clip.wav"
     for data in (b"", b"fLaC" + bytes(40), b"RIFF\x04\0\0\0WAVE", _riff(7, 1, 8000, 1, bytes(8))):
@@ -606,7 +605,6 @@ def test_listen_reports_a_broken_stream(monkeypatch, capsys):
 
 
 def test_playground_listens_on_enter_once_streaming_is_on(monkeypatch, capsys):
-    from cactus.agent import whistle
 
     lines = iter(["", "/stream", "", "/stream", "", "/quit"])
     heard = []
@@ -689,7 +687,6 @@ def test_playground_reports_engine_errors_instead_of_raising(capsys):
 
 
 def test_playground_keeps_the_language_when_the_code_is_not_one_of_ours(monkeypatch, capsys):
-    from cactus.agent import whistle
 
     lines = iter(["/language de", "/language EN", "/language", "/quit"])
     monkeypatch.setattr(speech, "prompt", lambda: next(lines))
@@ -703,7 +700,6 @@ def test_playground_keeps_the_language_when_the_code_is_not_one_of_ours(monkeypa
 def test_compare_runs_a_file_the_same_way_the_playground_does(monkeypatch, capsys):
     pytest.importorskip("numpy")
     import types
-    from cactus.agent import whistle
 
     for name in ("whisper", "moonshine_voice"):
         monkeypatch.setitem(sys.modules, name, types.ModuleType(name))
@@ -720,7 +716,6 @@ def test_compare_runs_a_file_the_same_way_the_playground_does(monkeypatch, capsy
 
 
 def test_compare_needs_its_extra(monkeypatch):
-    from cactus.agent import whistle
 
     monkeypatch.setitem(sys.modules, "whisper", None)
     with pytest.raises(SystemExit, match=r"cactus-compute\[mic,compare\]"):
@@ -746,3 +741,70 @@ def test_cli_routes_the_whistle_commands(monkeypatch):
     monkeypatch.setattr(sys, "argv", ["cactus", "whistle"])
     with pytest.raises(SystemExit, match="cactus whistle playground \\| compare"):
         cactus.cli.main()
+
+
+class _AudioEngine(_Stub):
+    def cactus_complete(self, text, samples, count, max_new_tokens, out, capacity):
+        out.value = json.dumps({"type": "call", "function_calls": [], "audio_text": "lights on"}).encode()
+        return 0
+
+
+def test_audio_turns_resolve_the_speech_model_once(tmp_path, monkeypatch):
+    import cactus
+    from cactus.agent import fetch, whistle
+
+    base, speech = tmp_path / "needle3.cact", tmp_path / "whistle.cact"
+    base.write_bytes((0x05E12A84).to_bytes(4, "little") + b"base weights")
+    speech.write_bytes(b"speech weights")
+    resolved = []
+
+    def resolve(generation):
+        resolved.append(generation)
+        return str(speech) if generation == fetch.WHISTLE else str(base)
+
+    monkeypatch.setattr(runtime, "_base_weights_path", resolve)
+    monkeypatch.setattr(runtime, "_lib", lambda generation=3: _AudioEngine())
+    monkeypatch.setattr(runtime, "_active", {})
+    monkeypatch.setattr(runtime, "_loaded_base", {})
+    monkeypatch.setattr(whistle, "_loaded", None)
+    monkeypatch.setattr(whistle, "_shared", {})
+    monkeypatch.delenv("CACTUS_WHISTLE_WEIGHTS", raising=False)
+    monkeypatch.setattr("cactus._telemetry.track", lambda *a, **k: None)
+
+    agent = cactus.Cactus()
+    for _ in range(3):
+        assert agent.complete(audio=[0.0] * 160)["audio_text"] == "lights on"
+    assert resolved.count(fetch.WHISTLE) == 1
+
+
+def test_a_fine_tuned_agent_resolves_the_speech_model_once(tmp_path, monkeypatch):
+    import cactus
+    from cactus import _worker
+    from cactus.agent import fetch
+
+    tuned, speech = tmp_path / "tuned.cact", tmp_path / "whistle.cact"
+    tuned.write_bytes((0x05E12A84).to_bytes(4, "little") + b"tuned weights")
+    speech.write_bytes(b"speech weights")
+    resolved, sent = [], []
+    monkeypatch.setattr(runtime, "_base_weights_path", lambda generation: resolved.append(generation) or str(speech))
+    monkeypatch.setattr(runtime, "_library_path", lambda generation=3: "/tmp/libcactus")
+    monkeypatch.delenv("CACTUS_WHISTLE_WEIGHTS", raising=False)
+    monkeypatch.setattr("cactus._telemetry.track", lambda *a, **k: None)
+
+    class _Worker:
+        def __init__(self, *args):
+            pass
+
+        def complete_audio(self, audio, speech_weights, *args):
+            sent.append(speech_weights)
+            return json.dumps({"type": "call", "function_calls": [], "audio_text": "lights on"})
+
+        def close(self):
+            pass
+
+    monkeypatch.setattr(_worker, "FineTuneWorker", _Worker)
+    with pytest.warns(UserWarning, match="confidence head"):
+        agent = cactus.Cactus(weights=str(tuned))
+    for _ in range(3):
+        assert agent.complete(audio=[0.0] * 160)["audio_text"] == "lights on"
+    assert resolved == [fetch.WHISTLE] and sent == [str(speech)] * 3

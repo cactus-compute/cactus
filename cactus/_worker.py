@@ -74,7 +74,7 @@ def _child():
         index = index.encode("utf-8") if index else None
         prefix = lib.cactus_init(system, tools, index)
         if prefix < 0:
-            raise RuntimeError(f"cactus_init failed (code {prefix})")
+            raise RuntimeError(lib.cactus_last_error().decode("utf-8", "replace") or f"cactus_init failed (code {prefix})")
         output = ctypes.create_string_buffer(int(config["buffer_size"]))
         _write_message(protocol, {"status": "ready", "prefix_tokens": prefix})
         while True:
@@ -108,7 +108,7 @@ def _child():
                 if code < 0:
                     _write_message(protocol, {
                         "status": "error",
-                        "message": f"cactus_complete failed (code {code})",
+                        "message": lib.cactus_last_error().decode("utf-8", "replace") or f"cactus_complete failed (code {code})",
                     })
                 else:
                     _write_message(protocol, {
@@ -137,7 +137,15 @@ def _child():
                         "embedding": list(embedding),
                     })
             elif operation == "reset":
-                lib.cactus_reset()
+                fresh = request.get("system")
+                if fresh is not None and fresh.encode("utf-8") != system:
+                    system = fresh.encode("utf-8")
+                    if lib.cactus_init(system, tools, index) < 0:
+                        _write_message(protocol, {"status": "error",
+                                                  "message": lib.cactus_last_error().decode("utf-8", "replace")})
+                        continue
+                else:
+                    lib.cactus_reset()
                 _write_message(protocol, {"status": "ok"})
             elif operation == "close":
                 _write_message(protocol, {"status": "ok"})
@@ -261,8 +269,8 @@ class FineTuneWorker:
             "text": text,
         })["embedding"]
 
-    def reset(self):
-        self._request({"operation": "reset"})
+    def reset(self, system=None):
+        self._request({"operation": "reset", "system": system})
 
     def close(self):
         with self._lock:
