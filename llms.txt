@@ -29,7 +29,7 @@ Engine binaries come from `Cactus-Compute/cactus`. Needle, Whistle and Mirage we
   - `auto_date`: put the local `date:` fact in front of `system` when a conversation starts, or a `date` key into a JSON object of facts, unless `system` already carries a date.
   - `stateless`: start a new conversation on every `complete` and `run`, so only `run()` can send its calls' results.
 - `agent.run(query, max_steps=8, max_new_tokens=512, strict=True) -> dict` - full agentic loop: model picks calls, Needle executes your Python functions, feeds results back, returns the final response with the executed tool results attached as `results` and `stop_reason`, which is `"done"` when the model answered without calls, `"repeated"` when it repeated calls it already made in this run, `"truncated"` when the last answer ran out of `max_new_tokens` and `"max_steps"` when the steps ran out, leaving the last calls in `function_calls` unexecuted. Async tools are awaited, and all the tools of one run share one event loop, so a client opened by one call works in the next.
-- `agent.complete(text="", max_new_tokens=512, *, audio=None, language=None, keywords=None, word_timestamps=False) -> dict` - one turn. After a turn with `function_calls`, the next `complete(...)` carries their results as JSON, one entry per call, and audio is refused until then; `run()` sends them for you.
+- `agent.complete(text="", max_new_tokens=512, *, audio=None, language=None, keywords=None, word_timestamps=False) -> dict` - one turn. After a turn with `function_calls`, the next `complete(...)` must carry their results as a JSON array with one entry per call in call order, as with tool messages in hosted APIs. Anything else, audio included, raises `RuntimeError` and leaves the conversation as it was, so send the results or `reset()` first; `run()` sends them for you.
 - `agent.reset()` - rewind the conversation, keep the tools loaded. Agents share one engine, and each keeps its own conversation. An agent that becomes active again after another one ran sends its turns since the last `reset()` again, so switching back costs about as much as those turns did. The automatic date fact is taken when a conversation starts, so a long-lived agent sees today's date after `reset()`.
 - `cactus.tool` - decorator that turns a function into a tool schema (attached as `fn._cactus_tool`), built with pydantic like any other tool; a decorated method, static method or class method is described once it is bound, so `self` and `cls` are not arguments; `@cactus.tool(triggers=[r"\b(turn|switch)\b.*\b(on|off)\b"])` adds case-insensitive regexes that route a matching request that is not negated to this tool and require a call; a triggered call ships even below the confidence floor unless the request contradicts it (raw schemas take the same `"triggers"` list beside `description`).
 - `cactus.Field(default=..., *, description, enum, const, ge, le, gt, lt, multiple_of, min_length, max_length, pattern, format, min_items, max_items, unique_items)` - per-argument constraints, attached inline with `typing.Annotated` or as a default. It returns a `pydantic.Field`, so `pydantic.Field` works too; `min_items` and `max_items` are list lengths, and `enum`, `const`, `format` and `unique_items` go into the schema as written.
@@ -157,8 +157,8 @@ Driving the loop manually:
 import json
 r = agent.complete("dim the living room to 30")
 if r["type"] == "call":
-    out = set_lights(**r["function_calls"][0]["arguments"])
-    r = agent.complete(json.dumps([out]))   # feed the result back
+    outs = [set_lights(**call["arguments"]) for call in r["function_calls"]]
+    r = agent.complete(json.dumps(outs))   # one result per call, in call order
 ```
 
 ## Confidence gating

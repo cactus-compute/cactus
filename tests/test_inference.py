@@ -108,11 +108,11 @@ def test_alternating_agents_keep_their_own_conversations():
     alarm = Needle(tools=[set_alarm], system="date: 2026-11-23 Mon 10:00")
     alone = Needle(tools=[get_weather], system="date: 2026-11-23 Mon 10:00")
     alone.complete("what's the weather in Oslo")
-    expected = alone.complete(json.dumps({"city": "Oslo", "temp_c": 21}))
+    expected = alone.complete(json.dumps([{"city": "Oslo", "temp_c": 21}]))
 
     weather.complete("what's the weather in Oslo")
     alarm.complete("set an alarm for 7")
-    assert weather.complete(json.dumps({"city": "Oslo", "temp_c": 21}))["function_calls"] == expected["function_calls"]
+    assert weather.complete(json.dumps([{"city": "Oslo", "temp_c": 21}]))["function_calls"] == expected["function_calls"]
 
 
 def test_a_conversation_continues_after_extract():
@@ -132,6 +132,26 @@ def test_a_conversation_continues_after_extract():
     extract("Meeting with Bob", meeting)
     follow = agent.complete("Now send the same amount to Bob")
     assert follow["function_calls"] == [{"name": "send_money", "arguments": {"amount": 50, "to": "Bob"}}]
+
+
+def test_a_request_in_place_of_the_results_is_refused():
+    import json
+    import pytest
+    from cactus import Needle, tool
+
+    @tool
+    def set_thermostat(temperature: int):
+        "Set the thermostat."
+        return {"temperature": temperature}
+
+    agent = Needle(tools=[set_thermostat], auto_date=False)
+    assert agent.complete("set the thermostat to 21")["function_calls"]
+    for text in ("turn on the lights in the kitchen", json.dumps({"temperature": 21}), json.dumps([{}, {}])):
+        with pytest.raises(RuntimeError, match="waiting for their results"):
+            agent.complete(text)
+    assert agent.complete(json.dumps([{"temperature": 21}]))["type"] != "error"
+    agent.reset()
+    assert agent.complete("set the thermostat to 22")["function_calls"]
 
 
 def test_run_stops_when_the_model_repeats_a_call():
