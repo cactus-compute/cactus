@@ -446,3 +446,28 @@ def test_corrupt_cached_model_is_repaired_from_the_pinned_revision(tmp_path, mon
     monkeypatch.setattr('huggingface_hub.hf_hub_download', download)
     fetch.fetch_weights(dest_dir=target.parent)
     assert target.read_bytes() == source.read_bytes()
+
+
+def test_register_download_skips_when_hf_hub_offline_is_set(monkeypatch):
+    from cactus.agent import fetch
+
+    monkeypatch.setenv("HF_HUB_OFFLINE", "1")
+    called = []
+    monkeypatch.setattr("huggingface_hub.hf_hub_download", lambda **k: called.append(k))
+    fetch._register_download(3)
+    assert not called
+
+
+def test_register_download_sets_short_etag_timeout(monkeypatch):
+    from cactus.agent import fetch
+
+    monkeypatch.delenv("HF_HUB_OFFLINE", raising=False)
+    captured = {}
+
+    def fake_download(**kwargs):
+        captured.update(kwargs)
+        return "config.json"
+
+    monkeypatch.setattr("huggingface_hub.hf_hub_download", fake_download)
+    fetch._register_download(3)
+    assert captured.get("etag_timeout") == 1.0

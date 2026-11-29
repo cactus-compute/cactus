@@ -247,10 +247,13 @@ def unpublished_engine_wheels():
 
 
 def _register_download(generation=3):
+    if os.environ.get("HF_HUB_OFFLINE") == "1":
+        return
     from huggingface_hub import hf_hub_download
     key = _engine(generation)
     try:
-        hf_hub_download(repo_id=MODEL_REPOS[key], filename="config.json", revision=MODEL_REVISIONS[key], force_download=True)
+        hf_hub_download(repo_id=MODEL_REPOS[key], filename="config.json", revision=MODEL_REVISIONS[key],
+                        force_download=True, etag_timeout=1.0)
     except Exception:
         pass
 
