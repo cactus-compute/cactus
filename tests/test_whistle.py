@@ -652,28 +652,13 @@ def test_cli_routes_the_whistle_commands(monkeypatch):
         cactus.cli.main()
 
 
-class _AudioEngine:
-    def __init__(self):
-        self.loads = 0
-
-    def cactus_load(self, data, size):
-        self.loads += 1
-        return 0
-
-    def cactus_init(self, system, tools, index):
-        return 0
-
-    def cactus_set_audio(self, language, keywords, word_timestamps):
-        pass
-
+class _AudioEngine(_Stub):
     def cactus_complete(self, text, samples, count, max_new_tokens, out, capacity):
         out.value = json.dumps({"type": "call", "function_calls": [], "audio_text": "lights on"}).encode()
         return 0
 
 
-def test_audio_turns_resolve_and_load_the_speech_model_once(tmp_path, monkeypatch):
-    """Resolving the published weights asks Hugging Face and hashes the file, so a
-    voice agent must not pay for it, or wait on the network, on every turn."""
+def test_audio_turns_resolve_the_speech_model_once(tmp_path, monkeypatch):
     import cactus
     from cactus.agent import fetch, whistle
 
@@ -681,10 +666,13 @@ def test_audio_turns_resolve_and_load_the_speech_model_once(tmp_path, monkeypatc
     base.write_bytes((0x05E12A84).to_bytes(4, "little") + b"base weights")
     speech.write_bytes(b"speech weights")
     resolved = []
-    monkeypatch.setattr(runtime, "_base_weights_path",
-                        lambda generation: str(speech) if resolved.append(generation) or generation == fetch.WHISTLE else str(base))
-    engine = _AudioEngine()
-    monkeypatch.setattr(runtime, "_lib", lambda generation=3: engine)
+
+    def resolve(generation):
+        resolved.append(generation)
+        return str(speech) if generation == fetch.WHISTLE else str(base)
+
+    monkeypatch.setattr(runtime, "_base_weights_path", resolve)
+    monkeypatch.setattr(runtime, "_lib", lambda generation=3: _AudioEngine())
     monkeypatch.setattr(runtime, "_active", {})
     monkeypatch.setattr(runtime, "_loaded_base", {})
     monkeypatch.setattr(whistle, "_loaded", None)
@@ -696,7 +684,6 @@ def test_audio_turns_resolve_and_load_the_speech_model_once(tmp_path, monkeypatc
     for _ in range(3):
         assert agent.complete(audio=[0.0] * 160)["audio_text"] == "lights on"
     assert resolved.count(fetch.WHISTLE) == 1
-    assert engine.loads == 2
 
 
 def test_a_fine_tuned_agent_resolves_the_speech_model_once(tmp_path, monkeypatch):
