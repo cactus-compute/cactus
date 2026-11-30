@@ -1,7 +1,5 @@
 import os
 
-import sentencepiece as spm
-
 TOKENIZER_DIR = os.path.dirname(__file__)
 TOKENIZER_PREFIX = os.path.join(TOKENIZER_DIR, "tokenizer")
 
@@ -40,6 +38,12 @@ _HF_TOKENIZER_DIR = "tokenizer"
 class SANTokenizer:
 
     def __init__(self, model_path):
+        try:
+            import sentencepiece as spm
+        except ImportError as e:
+            raise ImportError(
+                "sentencepiece is required for tokenization; install with `pip install cactus-compute[train]`"
+            ) from e
         self.sp = spm.SentencePieceProcessor()
         self.sp.Load(model_path)
         self.model_path = model_path
