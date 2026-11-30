@@ -101,3 +101,18 @@ def test_augment_jsonl_appends_generated(monkeypatch, tmp_path):
     out = finetune.augment_jsonl(str(src), num_samples=3, out_path=str(tmp_path / "out.jsonl"))
     lines = [line for line in open(out) if line.strip()]
     assert len(lines) == 1 + 3
+
+
+def test_tokenizer_lazy_loads_sentencepiece(monkeypatch):
+    import sys
+    from cactus.model import tokenizer
+
+    assert tokenizer.PAD_ID == 0
+    assert tokenizer.BOS_ID == 2
+    assert tokenizer.IM_START == "<|im_start|>"
+    assert tokenizer.TOOLS_START == "<tools>"
+
+    monkeypatch.setitem(sys.modules, "sentencepiece", None)
+    with pytest.raises(ImportError, match=r"cactus-compute\[train\]"):
+        tokenizer.SANTokenizer("dummy.model")
+
