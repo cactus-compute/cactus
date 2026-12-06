@@ -49,8 +49,8 @@ def _write_message(stream, message):
 
 
 def _load_library(path):
-    from .agent.runtime import bind
-    return bind(ctypes.CDLL(path))
+    from .agent.runtime import bind, load_library
+    return bind(load_library(path))
 
 
 def _child():
