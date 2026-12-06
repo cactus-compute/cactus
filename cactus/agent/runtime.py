@@ -91,6 +91,28 @@ def _load_base(lib, generation):
     _active.pop(generation, None)
 
 
+# ERROR_SYSTEM_INTEGRITY_POLICY_VIOLATION: LoadLibrary's error when Smart App
+# Control or another App Control policy blocks a DLL (#181 reports 0xc0e90002).
+_APPLICATION_CONTROL_BLOCKED = 4551
+
+
+def load_library(path):
+    """ctypes.CDLL, with an explanation when Windows App Control blocks the engine."""
+    try:
+        return ctypes.CDLL(path)
+    except OSError as error:
+        if getattr(error, "winerror", None) != _APPLICATION_CONTROL_BLOCKED:
+            raise
+        raise OSError(
+            f"Windows blocked the Cactus engine at {path} ({error}). If Smart App Control is on "
+            "(Windows Security > App & browser control), it blocks unsigned DLLs it has no "
+            "reputation for (https://github.com/cactus-compute/cactus/issues/181): run Cactus "
+            "under WSL2, or turn Smart App Control off (on some Windows versions it can't be "
+            "turned back on without resetting Windows). If it is off, another App Control policy "
+            "blocked the file (Windows in S mode, or one set by your organization)."
+        ) from error
+
+
 def _load_cdll(generation):
     """Load the engine, retrying with the other libc build if the first is wrong.
 
@@ -99,7 +121,7 @@ def _load_cdll(generation):
     """
     path = _library_path(generation)
     try:
-        return ctypes.CDLL(path)
+        return load_library(path)
     except OSError as first:
         from . import fetch
 
