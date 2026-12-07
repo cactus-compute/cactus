@@ -83,3 +83,61 @@ def test_a_tuned_agent_is_rewound_through_itself(agents):
 
     assert agents[0].weights == "tuned.cact"
     assert "reset" in agents[0].calls
+
+
+def test_replacing_tools_closes_the_previous_agent_and_keeps_it_on_failure(agents, monkeypatch):
+    import cactus
+    from cactus.playground.server import Engine
+
+    engine = Engine(weights="tuned.cact")
+    engine.complete("[]", "one")
+    engine.complete('[{"name": "t"}]', "two")
+
+    assert agents[0].calls[-1] == "close"
+    assert engine.agent is agents[1]
+
+    real_build = cactus.Needle
+
+    def fail_on_bad(tools=None, weights=None, **kwargs):
+        if tools == "bad":
+            raise RuntimeError("invalid tools")
+        return real_build(tools=tools, weights=weights, **kwargs)
+
+    monkeypatch.setattr(cactus, "Needle", fail_on_bad)
+    with pytest.raises(RuntimeError, match="invalid tools"):
+        engine.complete("bad", "three")
+
+    assert "close" not in agents[1].calls
+    assert engine.agent is agents[1]
+    assert engine.tools_json == '[{"name": "t"}]'
+
+
+def test_load_weights_closes_the_previous_agent_and_keeps_it_on_failure(agents, monkeypatch):
+    import cactus
+    from cactus.playground.server import Engine
+
+    engine = Engine(weights="first.cact")
+    engine.load()
+    engine.load_weights("second.cact")
+
+    assert agents[0].calls[-1] == "close"
+    assert engine.agent is agents[1]
+    assert engine.weights == "second.cact"
+    assert engine.name == "second.cact"
+    assert engine.tools_json == "[]"
+
+    real_build = cactus.Needle
+
+    def fail_on_corrupt(tools=None, weights=None, **kwargs):
+        if weights == "corrupt.cact":
+            raise RuntimeError("bad weights")
+        return real_build(tools=tools, weights=weights, **kwargs)
+
+    monkeypatch.setattr(cactus, "Needle", fail_on_corrupt)
+    with pytest.raises(RuntimeError, match="bad weights"):
+        engine.load_weights("corrupt.cact")
+
+    assert "close" not in agents[1].calls
+    assert engine.agent is agents[1]
+    assert engine.weights == "second.cact"
+    assert engine.name == "second.cact"
