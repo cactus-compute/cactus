@@ -150,3 +150,47 @@ def test_finetune_adapter_defaults_to_safetensors_and_builds(tiny_checkpoint_saf
                                      lora=str(adapter_path), out=out, upload=False))
     header, _ = read_export(out)
     assert header["num_tensors"] > 0
+
+
+def test_finetune_scores_the_kept_holdout_when_long_examples_are_skipped(tiny_checkpoint, tmp_path, monkeypatch):
+    from cactus.model import finetune
+
+    rows = [
+        {
+            "tools": TOOLS,
+            "query": f"email user{i}@example.com about topic {i}",
+            "answers": [{"name": "send_email", "arguments": {"to": f"user{i}@example.com", "subject": f"topic {i}"}}],
+        }
+        for i in range(10)
+    ]
+    overlong = {
+        "tools": TOOLS,
+        "query": "email long@example.com about " + ("very long detailed topic text " * 30),
+        "answers": [{"name": "send_email", "arguments": {"to": "long@example.com", "subject": "long"}}],
+    }
+    data = tmp_path / "data.jsonl"
+    with data.open("w", encoding="utf-8") as handle:
+        for row in rows + [overlong]:
+            handle.write(json.dumps(row) + "\n")
+
+    # With seed 5, permutation(11)[0] == 10 (the skipped overlong row) while
+    # permutation(10)[0] == 7 (the kept validation row).
+    scored = []
+    real_score = finetune._score_quantised
+
+    def spy(model, params, lora, scale, tokenizer, held):
+        scored.extend(held)
+        return real_score(model, params, lora, scale, tokenizer, held)
+
+    monkeypatch.setattr(finetune, "_score_quantised", spy)
+    out = tmp_path / "adapter.safetensors"
+    args = _finetune_args(data, tiny_checkpoint, out, tmp_path / "ck")
+    args.max_len = 128
+    args.batch_size = 9
+    args.seed = 5
+    args.val_split = 0.1
+    finetune.finetune_local(args)
+
+    assert out.exists()
+    expected_idx = int(finetune._training_rng(5).permutation(len(rows))[0])
+    assert [row["query"] for row in scored] == [rows[expected_idx]["query"]]
