@@ -51,8 +51,8 @@ class FakePlatform(BaseHTTPRequestHandler):
                 self._error(429, "rate_limited", {"Retry-After": "1"})
             else:
                 self._json(200, {"plan": "standard", "limits": {"jobs": 10}, "usage": {"jobs": 1}})
-        elif self.path == "/v1/models/cactus-3":
-            self._json(200, {"id": "cactus-3", "object": "model", "owned_by": "cactus", "depth": 20, "variants": []})
+        elif self.path == "/v1/models/needle-3":
+            self._json(200, {"id": "needle-3", "object": "model", "owned_by": "cactus", "depth": 20, "variants": []})
         elif self.path == "/v1/models/model-1":
             self._json(200, {"id": "model-1", "object": "model", "owned_by": "me", "name": "smart-home", "depth": 8,
                              "variants": [{"id": "model-1-8", "depth": 8, "is_full": True, "bytes": 5},
@@ -144,7 +144,7 @@ def test_finetune_uploads_submits_waits_and_downloads(server, tmp_path):
     assert state["uploaded"] == train.read_bytes()
     put = next(r for r in state["requests"] if r[0] == "PUT")
     assert put[1] == "/upload/0123" and put[2] is None
-    assert state["submitted"] == {"model": "cactus-3", "training_files": ["file-0123"],
+    assert state["submitted"] == {"model": "needle-3", "training_files": ["file-0123"],
                                   "validation_files": ["file-val"], "test_files": ["file-test"],
                                   "max_depth": 20, "suffix": "smart-home"}
 

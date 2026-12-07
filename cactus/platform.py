@@ -14,7 +14,7 @@ import urllib.request
 BASE_URL = "https://cactuscompute.com/v1"
 KEYS_URL = "https://cactuscompute.com/dashboard/api-keys"
 JOBS_URL = "https://cactuscompute.com/dashboard/jobs"
-BASE_MODEL = "cactus-3"
+BASE_MODEL = "needle-3"
 TERMINAL = ("succeeded", "failed", "cancelled")
 
 
