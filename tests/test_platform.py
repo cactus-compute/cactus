@@ -202,6 +202,18 @@ def test_a_failed_download_keeps_the_file_it_would_replace(server, tmp_path):
     assert sorted(p.name for p in tmp_path.iterdir()) == ["smart-home-8L.cact"]
 
 
+def test_parse_error_tolerates_non_object_error_payloads():
+    # An error body whose "error" is a bare string (or another non-object)
+    # used to escape _send as a raw AttributeError instead of a
+    # PlatformError with the HTTP status fallback.
+    from cactus.platform import _parse_error
+
+    assert _parse_error(b'{"error":"oops"}', 400) == ("http_400", "oops", None, None)
+    assert _parse_error(b'{"error":123}', 400) == ("http_400", "HTTP 400", None, None)
+    assert _parse_error(b'{"error":null}', 400) == ("http_400", "HTTP 400", None, None)
+    assert _parse_error(b'{"error":{"code":"bad","message":"Bad"}}', 400) == ("bad", "Bad", None, None)
+
+
 def test_download_target_routes_hosted_models():
     from cactus.cli.download import _download_target
 
