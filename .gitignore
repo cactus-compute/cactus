@@ -95,3 +95,5 @@ needle-ui.*
 *.vocab 
 *.model
 *.cact
+# Burmese fine-tuning outputs (examples/burmese)
+out/

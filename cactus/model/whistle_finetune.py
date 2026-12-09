@@ -181,12 +181,26 @@ def _normalizer(language):
 
 
 def by_character(text):
-    return any(unicodedata.name(c, "").startswith(("CJK", "HIRAGANA", "KATAKANA", "HANGUL", "THAI")) for c in text)
+    return any(unicodedata.name(c, "").startswith(("CJK", "HIRAGANA", "KATAKANA", "HANGUL", "THAI", "MYANMAR"))
+               for c in text)
+
+
+def _keeps_marks(text):
+    return any(unicodedata.name(c, "").startswith("MYANMAR") for c in text)
+
+
+def _strip_punctuation(text):
+    text = unicodedata.normalize("NFC", text).lower()
+    return " ".join("".join(" " if unicodedata.category(c)[0] in "PS" else c for c in text).split())
 
 
 def errors(reference, hypothesis, language):
-    normalize = _normalizer(language)
-    ref, hyp = normalize(reference), normalize(hypothesis)
+    if _keeps_marks(reference):
+        # Whisper's normalisers turn every combining mark into a space, which deletes Burmese vowels and medials.
+        ref, hyp = _strip_punctuation(reference), _strip_punctuation(hypothesis)
+    else:
+        normalize = _normalizer(language)
+        ref, hyp = normalize(reference), normalize(hypothesis)
     if by_character(reference):
         ref, hyp = list(ref.replace(" ", "")), list(hyp.replace(" ", ""))
     else:

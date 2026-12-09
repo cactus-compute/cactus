@@ -175,6 +175,13 @@ def test_errors_use_the_whisper_normalizers_and_characters_for_unspaced_scripts(
     assert errors("Привет, мир", "привет мир", "be") == (0, 2)
 
 
+def test_errors_keep_burmese_marks_and_count_characters():
+    from cactus.model.whistle_finetune import errors
+
+    assert errors("မင်္ဂလာပါ။ နေကောင်းလား", "မင်္ဂလာပါ နေကောင်းလား", "my") == (0, 20)
+    assert errors("နေကောင်းလား", "နေကာင်းလား", "my") == (1, 11)
+
+
 def test_bad_lines_name_the_line(tmp_path):
     from cactus.model.whistle_finetune import read_clips
 
