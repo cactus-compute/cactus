@@ -1,0 +1,39 @@
+{
+  "name": "cactus",
+  "version": "4.3.0",
+  "description": "On-device agents, voice, vision and fine-tuning with the Cactus Python SDK and CLI.",
+  "author": {
+    "name": "Cactus Compute",
+    "url": "https://cactuscompute.com"
+  },
+  "homepage": "https://cactuscompute.com",
+  "repository": "https://github.com/cactus-compute/cactus",
+  "license": "Apache-2.0",
+  "keywords": [
+    "cactus",
+    "on-device",
+    "agents",
+    "voice",
+    "vision",
+    "fine-tuning",
+    "needle",
+    "whistle",
+    "mirage"
+  ],
+  "skills": "./skills/",
+  "interface": {
+    "displayName": "Cactus",
+    "shortDescription": "Local agents, voice and vision for consumer devices",
+    "longDescription": "Cactus (cactus-compute) runs text, speech and vision models locally from one Python package. Needle handles tool calling and structured extraction; Whistle transcribes speech in seven languages with optional word timestamps; Mirage describes images and fills constrained forms. The same package covers LoRA fine-tuning and .cact export via the cactus CLI, plus optional MLX language-model inference on Apple silicon. Skills in this plugin teach coding agents the real install, APIs and commands from the project docs.",
+    "developerName": "Cactus Compute",
+    "category": "Coding",
+    "logo": "./.agents/plugins/logo.png",
+    "websiteURL": "https://cactuscompute.com",
+    "capabilities": ["Instructions"],
+    "defaultPrompt": [
+      "Build an on-device tool-calling agent with cactus.Cactus and run a query.",
+      "Transcribe this audio clip with Whistle and include word timestamps.",
+      "Describe this image with Mirage and extract the fields in my form."
+    ]
+  }
+}
