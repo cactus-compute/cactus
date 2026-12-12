@@ -33,8 +33,7 @@
     "defaultPrompt": [
       "Build an on-device tool-calling agent with cactus.Cactus and run a query.",
       "Transcribe this audio clip with Whistle and include word timestamps.",
-      "Describe this image with Mirage and extract the fields in my form.",
-      "Fine-tune Needle with LoRA on my JSONL data and export a .cact archive."
+      "Describe this image with Mirage and extract the fields in my form."
     ]
   }
 }
