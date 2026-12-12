@@ -14,12 +14,14 @@ from urllib.request import urlopen
 
 import mlx.core as mx
 import numpy as np
-from PIL import Image
+from PIL import ExifTags, Image, ImageOps
 
 from .ops import KERNELS
 
 
 def _rgb_pixels(image):
+    if image.getexif().get(ExifTags.Base.Orientation, 1) != 1:
+        image = ImageOps.exif_transpose(image)
     return np.asarray(image if image.mode == 'RGB' else image.convert('RGB'))
 
 
