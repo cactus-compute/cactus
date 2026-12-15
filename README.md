@@ -92,6 +92,22 @@ Migrating from `cactus-needle`? Use `import cactus` and the `cactus` command. Ne
 
 Anonymous Python usage counts can be disabled with `CACTUS_TELEMETRY=0`.
 
+## Agent skills marketplace
+
+This repository ships an agent-agnostic skills marketplace at [`.agents/plugins/marketplace.json`](.agents/plugins/marketplace.json), with Codex and Claude Code manifests included under [`.codex-plugin/`](.codex-plugin/) and [`.claude-plugin/`](.claude-plugin/). The bundled skills teach agents how to use the Cactus Python SDK and CLI for Needle agents, Whistle transcription, Mirage vision, and fine-tuning/export.
+
+```bash
+# Codex
+codex plugin marketplace add cactus-compute/cactus
+codex plugin add cactus@cactus
+
+# Claude Code
+claude plugin marketplace add cactus-compute/cactus
+claude plugin install cactus@cactus
+```
+
+Manual option: copy the folders under [`skills/`](skills/) into your agent's skills directory.
+
 ## License
 
 [Apache 2.0](LICENSE), including the prebuilt runtime binaries.
