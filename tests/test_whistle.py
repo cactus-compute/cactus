@@ -35,6 +35,29 @@ class _Stub:
         return _Stub._Fn()
 
 
+@pytest.mark.parametrize("truncate", [False, True])
+def test_weights_languages_read_only_the_tokenizer(tmp_path, truncate):
+    from cactus.agent.whistle import LANGUAGES, languages
+
+    weights = tmp_path / "whistle.cact"
+    pieces = [b"<|en|>", b"a", b"<|pt|>"]
+    tokenizer = struct.pack("<6I", len(pieces), 0, 0, 0, 0, 0) + b"".join(
+        struct.pack("<fBH", 0, 0, len(piece)) + piece for piece in pieces
+    )
+    tensor_offset = 196 + 2 * 44
+    tokenizer_offset = tensor_offset + 64 * 1024 * 1024
+    with weights.open("wb") as file:
+        file.write(struct.pack("<3I", 0x05E12A84, 2, 0).ljust(196, b"\0"))
+        file.write(struct.pack("<BBHIIIIQQII", 1, 0, 0, 0, 0, 0, 0, tensor_offset,
+                               tokenizer_offset - tensor_offset, 0, 0))
+        file.write(struct.pack("<BBHIIIIQQII", 4, 0, 0, 0, 0, 0, 0, tokenizer_offset,
+                               len(tokenizer), 0, 0))
+        file.seek(tokenizer_offset)
+        file.write(tokenizer[:-1] if truncate else tokenizer)
+
+    assert languages(weights) == (LANGUAGES if truncate else ("en", "pt"))
+
+
 def test_speech_weights_come_from_their_own_repo(tmp_path, monkeypatch):
     """One engine runs both models, so only the weights have a channel of their own."""
     import cactus
@@ -221,6 +244,26 @@ def test_files_that_are_not_pcm_or_float_wav_fail(tmp_path):
             _read_wav(str(path))
     path.write_bytes(_riff(1, 1, 16000, 2, b""))
     assert len(_read_wav(str(path))) == 0
+
+
+@pytest.mark.parametrize(
+    "data",
+    [
+        _riff(1, 0, 16000, 2, b""),
+        _riff(1, 1, 0, 2, b""),
+        _riff(1, 2, 16000, 2, b"\x01\x00"),
+        _riff(1, 1, 16000, 2, b"\x01\x00\x02\x00")[:-2],
+        _riff(1, 1, 16000, 2, b"", extensible=False).replace(b"fmt \x10", b"fmt \x0e", 1),
+    ],
+    ids=["zero-channels", "zero-rate", "partial-frame", "truncated-data", "short-format"],
+)
+def test_incomplete_wav_files_fail_before_decoding(tmp_path, data):
+    from cactus.agent.audio import _read_wav
+
+    path = tmp_path / "incomplete.wav"
+    path.write_bytes(data)
+    with pytest.raises(wave.Error):
+        _read_wav(path)
 
 
 def test_samples_accept_lists_arrays_and_float32_bytes():
@@ -684,6 +727,40 @@ def test_playground_reports_engine_errors_instead_of_raising(capsys):
 
     show_transcript(Broken(), "long.wav", {"language": None, "keywords": [], "timestamps": False})
     assert capsys.readouterr().out == "  audio limit is 30 s\n"
+
+
+def test_playground_reports_invalid_wav_files_instead_of_exiting(capsys):
+    class Broken:
+        def transcribe(self, audio, **options):
+            raise wave.Error("invalid audio frames")
+
+    speech.show_transcript(
+        Broken(), "capture.wav", {"language": None, "keywords": [], "timestamps": False}
+    )
+    assert capsys.readouterr().out == "  invalid audio frames\n"
+
+
+def test_whisper_benchmark_reports_missing_time_to_first_token(monkeypatch, tmp_path):
+    import types
+
+    class EmptyDecoder:
+        def register_forward_hook(self, hook):
+            pass
+
+    class EmptyWhisperModel:
+        decoder = EmptyDecoder()
+
+        def transcribe(self, *_args, **_kwargs):
+            return {"text": ""}
+
+    checkpoint = tmp_path / "whisper" / "tiny.pt"
+    checkpoint.parent.mkdir()
+    checkpoint.write_bytes(b"checkpoint")
+    monkeypatch.setenv("XDG_CACHE_HOME", str(tmp_path))
+    monkeypatch.setitem(sys.modules, "whisper", types.SimpleNamespace(load_model=lambda *_a, **_k: EmptyWhisperModel()))
+    _, transcribe = speech.load_whisper("tiny")
+
+    assert transcribe([]) == ("", None, 0.0)
 
 
 def test_playground_keeps_the_language_when_the_code_is_not_one_of_ours(monkeypatch, capsys):

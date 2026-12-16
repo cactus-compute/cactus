@@ -1,8 +1,10 @@
 """Pinned engine artifacts and independently versioned model weights."""
 import hashlib
+import io
 import json
 import os
 import platform
+import shutil
 import sysconfig
 import sys
 import tempfile
@@ -183,12 +185,12 @@ def _sha256(path):
     return h.hexdigest()
 
 
-def _atomic_write(path, data):
+def _atomic_write(path, source):
     os.makedirs(os.path.dirname(os.path.abspath(path)), exist_ok=True)
     fd, temporary = tempfile.mkstemp(prefix=".cactus-", dir=os.path.dirname(os.path.abspath(path)))
     try:
         with os.fdopen(fd, "wb") as target:
-            target.write(data)
+            shutil.copyfileobj(source, target, length=1024 * 1024)
         os.replace(temporary, path)
     finally:
         if os.path.exists(temporary):
@@ -269,7 +271,7 @@ def download_platform(name, out_dir, generation=3, dest=None):
         cached = _artifact(filename)
         target = os.path.join(dest, os.path.basename(filename))
         with open(cached, "rb") as source:
-            _atomic_write(target, source.read())
+            _atomic_write(target, source)
         if os.path.basename(target) in ("cactus", "cactus.exe"):
             os.chmod(target, os.stat(target).st_mode | 0o111)
         outputs.append(target)
@@ -293,7 +295,7 @@ def fetch_weights(generation=3, dest_dir=None, force=False):
     if expected and _sha256(cached) != expected:
         raise RuntimeError(f"model checksum mismatch: {name}")
     with open(cached, "rb") as source:
-        return _atomic_write(out, source.read())
+        return _atomic_write(out, source)
 
 
 def fetch_checkpoint(name, dest_dir, generation=3, force=False):
@@ -306,7 +308,7 @@ def fetch_checkpoint(name, dest_dir, generation=3, force=False):
         try:
             cached = hf_hub_download(repo_id=MODEL_REPOS[key], filename=candidate, revision=MODEL_REVISIONS[key], force_download=force)
             with open(cached, "rb") as source:
-                return _atomic_write(os.path.join(dest_dir, base), source.read())
+                return _atomic_write(os.path.join(dest_dir, base), source)
         except EntryNotFoundError:
             continue
     raise FileNotFoundError(f"{base} is not published in {MODEL_REPOS[key]}")
@@ -325,5 +327,5 @@ def fetch_library(version=None, dest_dir=None, tag=None, generation=3):
         data = archive.read(member)
     out = os.path.join(dest_dir or engine_cache_dir(), lib_name(tag=tag))
     if not os.path.isfile(out) or _sha256(out) != hashlib.sha256(data).hexdigest():
-        _atomic_write(out, data)
+        _atomic_write(out, io.BytesIO(data))
     return out
