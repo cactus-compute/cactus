@@ -30,28 +30,52 @@ def _lib():
 
 
 def languages(weights):
+    """Read the advertised language tokens without loading the model weights."""
     try:
         with open(weights, "rb") as handle:
-            raw = handle.read()
-        tag, count, codebook = struct.unpack_from("<III", raw)
+            tag, count, codebook = struct.unpack("<III", handle.read(12))
+            if tag != 0x05E12A84:
+                return LANGUAGES
+
+            file_size = os.fstat(handle.fileno()).st_size
+            records_start = 196 + codebook * 4
+            records_end = records_start + count * 44
+            if records_end > file_size:
+                return LANGUAGES
+            handle.seek(records_start)
+            for _ in range(count):
+                record = handle.read(44)
+                if len(record) != 44:
+                    return LANGUAGES
+                if record[0] != 4:  # CACT tokenizer record type
+                    continue
+                offset, size = struct.unpack_from("<QQ", record, 20)
+                if offset < records_end or size < 24 or offset + size > file_size:
+                    return LANGUAGES
+                handle.seek(offset)
+                return _read_language_tokens(handle, offset + size)
     except (OSError, struct.error):
-        return LANGUAGES
-    if tag != 0x05E12A84:
-        return LANGUAGES
-    record = 196 + codebook * 4
-    for _ in range(count):
-        if raw[record] == 4:
-            offset, size = struct.unpack_from("<QQ", raw, record + 20)
-            blob, found = raw[offset:offset + size], []
-            at = 24
-            for _ in range(struct.unpack_from("<I", blob)[0]):
-                length = struct.unpack_from("<H", blob, at + 5)[0]
-                piece = blob[at + 7:at + 7 + length].decode("utf-8", "replace")
-                at += 7 + length
-                found = found + [piece[2:-2]] if piece.startswith("<|") and piece.endswith("|>") else []
-            return tuple(found) or LANGUAGES
-        record += 44
+        pass
     return LANGUAGES
+
+
+def _read_language_tokens(handle, end):
+    header = handle.read(24)
+    count = struct.unpack_from("<I", header)[0]
+    found = []
+    for _ in range(count):
+        if handle.tell() + 7 > end:
+            return LANGUAGES
+        length = struct.unpack("<fBH", handle.read(7))[2]
+        if handle.tell() + length > end:
+            return LANGUAGES
+        raw_piece = handle.read(length)
+        if len(raw_piece) != length:
+            return LANGUAGES
+        piece = raw_piece.decode("utf-8", "replace")
+        if piece.startswith("<|") and piece.endswith("|>"):
+            found.append(piece[2:-2])
+    return tuple(found) or LANGUAGES
 
 
 class Whistle:

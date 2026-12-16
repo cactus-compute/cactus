@@ -13,20 +13,36 @@ _WAV_TYPES = {(1, 1): "B", (1, 2): "h", (1, 3): None, (1, 4): "i", (3, 4): "f", 
 def _wav_chunks(path):
     with open(path, "rb") as source:
         data = source.read()
-    chunks, at = {}, 12
-    while at + 8 <= len(data):
-        size = struct.unpack_from("<I", data, at + 4)[0]
-        chunks.setdefault(data[at:at + 4], data[at + 8:at + 8 + size])
-        at += 8 + size + (size & 1)
-    if data[:4] != b"RIFF" or data[8:12] != b"WAVE" or b"fmt " not in chunks or b"data" not in chunks:
+    if data[:4] != b"RIFF" or data[8:12] != b"WAVE":
         raise wave.Error(f"{path} is not a WAV file")
-    tag, channels, rate, _, align, _ = struct.unpack_from("<HHIIHH", chunks[b"fmt "])
+    end = 8 + struct.unpack_from("<I", data, 4)[0]
+    if end < 12 or end > len(data):
+        raise wave.Error(f"{path} has an incomplete WAV container")
+    chunks, at = {}, 12
+    while at + 8 <= end:
+        size = struct.unpack_from("<I", data, at + 4)[0]
+        chunk_end = at + 8 + size
+        if chunk_end > end:
+            raise wave.Error(f"{path} has an incomplete WAV chunk")
+        name = data[at:at + 4]
+        if name in (b"fmt ", b"data") and name not in chunks:
+            chunks[name] = data[at + 8:chunk_end]
+        at = chunk_end + (size & 1)
+    fmt = chunks.get(b"fmt ", b"")
+    raw = chunks.get(b"data")
+    if len(fmt) < 16 or raw is None:
+        raise wave.Error(f"{path} has no complete WAV format or data chunk")
+    tag, channels, rate, _, align, _ = struct.unpack_from("<HHIIHH", fmt)
+    if not channels or not rate or not align or align % channels or len(raw) % align:
+        raise wave.Error(f"{path} has invalid WAV audio frames")
     if tag == 0xFFFE:
-        tag = struct.unpack_from("<H", chunks[b"fmt "], 24)[0]
+        if len(fmt) < 40:
+            raise wave.Error(f"{path} has an incomplete extensible WAV format")
+        tag = struct.unpack_from("<H", fmt, 24)[0]
     width = align // channels
     if (tag, width) not in _WAV_TYPES:
         raise wave.Error(f"{path} is not integer PCM or float WAV")
-    return tag, channels, width, rate, chunks[b"data"]
+    return tag, channels, width, rate, raw
 
 
 def _read_wav(path):

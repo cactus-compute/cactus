@@ -54,6 +54,39 @@ def test_fetch_weights_copies_the_base_archive_and_reuses_it(tmp_path, monkeypat
     assert fetch.fetch_weights(3, str(dest)) == out and calls == ["needle3.cact"]
 
 
+def test_fetch_weights_copies_large_archives_in_bounded_reads(tmp_path, monkeypatch):
+    import hashlib
+    from pathlib import Path
+    from cactus.agent import fetch
+
+    archive = tmp_path / "download.cact"
+    weights = b"model-tensor" * 210_000
+    archive.write_bytes(weights)
+    monkeypatch.delenv("CACTUS_NEEDLE_WEIGHTS", raising=False)
+    monkeypatch.setitem(fetch.MODEL_SHA256, 3, hashlib.sha256(weights).hexdigest())
+    monkeypatch.setattr(fetch, "_register_download", lambda generation: None)
+    monkeypatch.setattr("huggingface_hub.hf_hub_download", lambda **kwargs: str(archive))
+
+    class BoundedReader:
+        def __enter__(self):
+            self.source = archive.open("rb")
+            return self
+
+        def __exit__(self, *args):
+            self.source.close()
+
+        def read(self, size=-1):
+            assert 0 < size <= 1024 * 1024
+            return self.source.read(size)
+
+    def open_download(path, mode):
+        return BoundedReader() if path == str(archive) and mode == "rb" else open(path, mode)
+
+    monkeypatch.setattr(fetch, "open", open_download, raising=False)
+    saved = fetch.fetch_weights(3, tmp_path / "cache")
+    assert Path(saved).read_bytes() == weights
+
+
 def test_fetch_checkpoint_prefers_the_checkpoints_folder(tmp_path, monkeypatch):
     from huggingface_hub.errors import EntryNotFoundError
     from cactus.agent import fetch
