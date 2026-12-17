@@ -323,6 +323,41 @@ def test_engine_load_falls_back_to_the_other_libc(monkeypatch, tmp_path):
     assert loaded["path"].endswith("musl/libcactus.so")
 
 
+def test_engine_blocked_by_smart_app_control_explains_the_block(monkeypatch, tmp_path):
+    """#181: Smart App Control blocks the unsigned engine (0xc0e90002, WinError 4551)."""
+    import ctypes
+    from cactus.agent import fetch
+
+    blocked = OSError("[WinError 4551] An Application Control policy has blocked this file")
+    blocked.winerror = 4551  # set by hand so the test also runs off Windows
+    monkeypatch.setattr(runtime, "_library_path", lambda generation=3: str(tmp_path / "libcactus.dll"))
+    monkeypatch.setattr(fetch, "other_libc_tag", lambda: None)
+
+    def fake_cdll(path):
+        raise blocked
+
+    monkeypatch.setattr(ctypes, "CDLL", fake_cdll)
+    with pytest.raises(OSError, match="Smart App Control.*issues/181.*organization") as error:
+        runtime._load_cdll(3)
+    assert error.value.__cause__ is blocked
+    # The fine-tuning worker loads the engine on its own and must explain it the same way.
+    from cactus import _worker
+    with pytest.raises(OSError, match="Smart App Control") as error:
+        _worker._load_library(str(tmp_path / "libcactus.dll"))
+    assert error.value.__cause__ is blocked
+    # Any other load error is raised unchanged.
+    other = OSError("[WinError 126] The specified module could not be found")
+    other.winerror = 126
+
+    def missing_cdll(path):
+        raise other
+
+    monkeypatch.setattr(ctypes, "CDLL", missing_cdll)
+    with pytest.raises(OSError) as error:
+        runtime.load_library(str(tmp_path / "libcactus.dll"))
+    assert error.value is other
+
+
 def test_android_is_refused_instead_of_being_handed_a_glibc_wheel(monkeypatch):
     """Termux reports Linux/aarch64, so it used to download a wheel Bionic cannot load."""
     import platform
