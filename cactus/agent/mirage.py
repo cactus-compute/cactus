@@ -35,11 +35,17 @@ def _image(image, width=None, height=None):
     except ImportError as exc:
         raise ImportError('image files require Pillow: pip install -U cactus-compute') from exc
     if isinstance(image, Image.Image):
-        rgb = ImageOps.exif_transpose(image).convert("RGB")
+        oriented = ImageOps.exif_transpose(image)
     else:
         source = io.BytesIO(image) if isinstance(image, (bytes, bytearray, memoryview)) else os.fspath(image)
         with Image.open(source) as opened:
-            rgb = ImageOps.exif_transpose(opened).convert("RGB")
+            oriented = ImageOps.exif_transpose(opened)
+    if "A" in oriented.getbands() or "transparency" in oriented.info:
+        rgba = oriented.convert("RGBA")
+        rgb = Image.new("RGB", rgba.size, "white")
+        rgb.paste(rgba, mask=rgba.getchannel("A"))
+    else:
+        rgb = oriented.convert("RGB")
     return rgb.tobytes(), rgb.width, rgb.height
 
 
@@ -47,7 +53,8 @@ class Mirage:
     """Describe images or fill constrained forms using the shared Cactus engine.
 
     Images can be paths, encoded image bytes, Pillow images, uint8 RGB arrays,
-    or packed RGB bytes with explicit width and height. Options are the keys
+    or packed RGB bytes with explicit width and height. Transparent images
+    are composited onto white before inference. Options are the keys
     accepted by cactus_describe, including sections, fields, conf, mask_format,
     and form. Calls are serialized with Needle and Whistle.
     """
