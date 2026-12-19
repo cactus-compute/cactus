@@ -293,6 +293,8 @@ def _parse_error(payload, status):
         error = json.loads(payload.decode("utf-8")).get("error") or {}
     except (ValueError, AttributeError):
         error = {}
+    if not isinstance(error, dict):
+        error = {"message": error} if isinstance(error, str) else {}
     return (error.get("code") or f"http_{status}", error.get("message") or f"HTTP {status}",
             error.get("param"), error.get("url"))
 

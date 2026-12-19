@@ -202,6 +202,15 @@ def test_a_failed_download_keeps_the_file_it_would_replace(server, tmp_path):
     assert sorted(p.name for p in tmp_path.iterdir()) == ["smart-home-8L.cact"]
 
 
+def test_an_error_body_that_is_not_an_object_falls_back_to_the_status():
+    from cactus.platform import _parse_error
+
+    assert _parse_error(b'{"error":"oops"}', 400) == ("http_400", "oops", None, None)
+    assert _parse_error(b'{"error":123}', 400) == ("http_400", "HTTP 400", None, None)
+    assert _parse_error(b'{"error":null}', 400) == ("http_400", "HTTP 400", None, None)
+    assert _parse_error(b'{"error":{"code":"bad","message":"Bad"}}', 400) == ("bad", "Bad", None, None)
+
+
 def test_download_target_routes_hosted_models():
     from cactus.cli.download import _download_target
 
