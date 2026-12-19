@@ -22,6 +22,8 @@ for (uint g = lane / 8; g < K / 128; g += 4) {
 #else
 #if CQ_RATE == 0
     uint cw = reinterpret_cast<device const ushort*>(codes)[group * 8 + block];
+#elif CQ_RATE == 1
+    uint cw = cq_code(codes, group, block, 0);
 #else
     uint cw = reinterpret_cast<device const uint*>(codes)[group * 8 + block];
 #endif
