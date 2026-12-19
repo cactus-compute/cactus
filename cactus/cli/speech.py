@@ -3,6 +3,7 @@ import queue
 import shutil
 import threading
 import time
+import wave
 
 from ..agent import whistle as models
 from ..agent.audio import _read_wav
@@ -143,7 +144,7 @@ def show_transcript(whistle, audio, state):
     started = time.perf_counter()
     try:
         result = whistle.transcribe(audio, language=state["language"], keywords=state["keywords"], word_timestamps=state["timestamps"])
-    except (RuntimeError, OSError, EOFError) as error:
+    except (RuntimeError, OSError, EOFError, wave.Error) as error:
         print(f"  {error}")
         return
     total = time.perf_counter() - started
@@ -278,7 +279,7 @@ def compare(args):
         if command == "/file":
             try:
                 run_models(models, numpy.asarray(_read_wav(audio_path(rest)), numpy.float32))
-            except OSError as error:
+            except (OSError, wave.Error) as error:
                 print(f"  {error}")
         elif line == "":
             try:

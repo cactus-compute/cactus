@@ -715,6 +715,48 @@ def test_compare_runs_a_file_the_same_way_the_playground_does(monkeypatch, capsy
     assert read == ["my clips/a b.wav"] and seen == [16000]
 
 
+@pytest.mark.parametrize("command", ["playground", "compare"])
+def test_whistle_cli_recovers_after_an_unsupported_audio_file(command, tmp_path, monkeypatch, capsys):
+    from types import ModuleType
+
+    import cactus._telemetry
+    import cactus.cli
+
+    bad = tmp_path / "not a wav.txt"
+    bad.write_text("not an audio file")
+    good = tmp_path / "good.wav"
+    _write_wav(good, [0.0] * 160, 16000)
+    lines = iter([f'/file "{bad}"', f'/file "{good}"', "/quit"])
+
+    class FileWhistle(_Whistle):
+        def transcribe(self, audio, **options):
+            assert len(speech._read_wav(audio)) == 160
+            return super().transcribe(audio, **options)
+
+    if command == "playground":
+        model = FileWhistle({"text": "valid clip", "ttft_ms": 0.0, "decode_tps": 0.0, "language": "en"})
+        monkeypatch.setattr(speech.models, "Whistle", lambda weights=None: model)
+    else:
+        pytest.importorskip("numpy")
+        for name in ("whisper", "moonshine_voice"):
+            monkeypatch.setitem(sys.modules, name, ModuleType(name))
+
+        def loader(*args):
+            return 0, lambda audio: ("valid clip" if len(audio) == 160 else "", None, None)
+
+        monkeypatch.setattr(speech, "load_whistle", loader)
+        monkeypatch.setattr(speech, "load_whisper", loader)
+        monkeypatch.setattr(speech, "load_moonshine", loader)
+
+    monkeypatch.setattr(cactus._telemetry, "track", lambda *args, **kwargs: None)
+    monkeypatch.setattr(speech, "prompt", lambda: next(lines))
+    monkeypatch.setattr(sys, "argv", ["cactus", "whistle", command])
+    cactus.cli.main()
+    output = capsys.readouterr().out
+    assert f"{bad} is not a WAV file" in output
+    assert output.index("is not a WAV file") < output.index("valid clip")
+
+
 def test_compare_needs_its_extra(monkeypatch):
 
     monkeypatch.setitem(sys.modules, "whisper", None)
