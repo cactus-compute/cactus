@@ -123,7 +123,7 @@ def test_load_jsonl_shapes_and_skips_invalid(tok, tmp_path):
             handle.write(json.dumps(row) + "\n")
         handle.write("\n")
 
-    seqs, masks = load_jsonl(str(path), tok, max_len=32)
+    seqs, masks, _ = load_jsonl(str(path), tok, max_len=32)
     assert seqs.shape == (2, 32)
     assert masks.shape == (2, 32)
     assert seqs.dtype == np.int32
@@ -203,6 +203,6 @@ def test_examples_longer_than_the_window_are_skipped_not_cut(tok, tmp_path, caps
     with open(path, "w") as handle:
         handle.write(json.dumps({"tools": [], "query": "short", "answers": []}) + "\n")
         handle.write(json.dumps({"tools": [], "query": "long " * 200, "answers": []}) + "\n")
-    seqs, _ = load_jsonl(str(path), tok, max_len=64)
+    seqs, _, _ = load_jsonl(str(path), tok, max_len=64)
     assert seqs.shape == (1, 64)
     assert "skipped 1 example(s) longer than 64 tokens" in capsys.readouterr().out

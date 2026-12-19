@@ -130,7 +130,7 @@ def fit_max_len(path, tokenizer, cap):
 
 
 def load_jsonl(path, tokenizer, max_len):
-    seqs, masks, long = [], [], 0
+    seqs, masks, kept, long = [], [], [], 0
     for example in read_examples(path, report=True):
         ids, mask = _encode(tokenizer, example)
         if len(ids) > max_len:
@@ -139,9 +139,10 @@ def load_jsonl(path, tokenizer, max_len):
         pad = max_len - len(ids)
         seqs.append(ids + [PAD_ID] * pad)
         masks.append(mask + [0.0] * pad)
+        kept.append(example)
     if long:
         print(f"  skipped {long} example(s) longer than {max_len} tokens")
-    return np.array(seqs, np.int32), np.array(masks, np.float32)
+    return np.array(seqs, np.int32), np.array(masks, np.float32), kept
 
 
 def rung(params, config, layers):
@@ -220,21 +221,15 @@ def _value(value):
     return tuple(sorted((key, _value(item)) for key, item in value.items()))
 
 
-def _score_quantised(model, params, lora, scale, tokenizer, data_path, n_val, rng_seed=0):
+def _score_quantised(model, params, lora, scale, tokenizer, held):
     """Exact-call accuracy of the held-out split under the export's numerics.
 
     The float model is not what ships: `cactus build` writes CQ W4 weights, so a
     fine-tune is scored through the same quantisation the archive uses.
     """
-    import numpy as np
     from .run import generate
     from .quantize import cq_ste_params, WEIGHT_BITS
 
-    examples = list(read_examples(data_path))
-    if not examples:
-        return 0, 0
-    order = np.random.default_rng(rng_seed).permutation(len(examples))
-    held = [examples[i] for i in order[:n_val]]
     merged = cq_ste_params(merge_lora(params, lora, scale), WEIGHT_BITS)
     correct = 0
     for example in held:
@@ -277,7 +272,7 @@ def finetune_local(args, progress=None):
     emit(f"  {'depth':<9} {config.num_layers} layers")
     tokenizer = get_tokenizer(config.vocab_size)
     max_len = fit_max_len(data_path, tokenizer, args.max_len)
-    seqs, masks = load_jsonl(data_path, tokenizer, max_len)
+    seqs, masks, examples = load_jsonl(data_path, tokenizer, max_len)
     if len(seqs) == 0:
         raise SystemExit(f"no usable examples in {data_path} fit in --max-len {args.max_len} tokens")
     emit(f"  {'data':<9} {len(seqs)} examples  seq_len {max_len}  cap {args.max_len}")
@@ -294,10 +289,12 @@ def finetune_local(args, progress=None):
     emit(f"  {'lora':<9} rank {args.lora_rank}  alpha {args.lora_alpha:g}  {len(paths)} weight groups")
 
     n_val = min(int(len(seqs) * getattr(args, "val_split", 0.1)), len(seqs) - 1)
+    val_examples = []
     if n_val > 0:
         order = rng.permutation(len(seqs))
         seqs, masks = seqs[order], masks[order]
         val_seqs, val_masks = seqs[:n_val], masks[:n_val]
+        val_examples = [examples[i] for i in order[:n_val]]
         seqs, masks = seqs[n_val:], masks[n_val:]
         emit(f"  {'holdout':<9} {n_val} examples for validation")
 
@@ -348,12 +345,10 @@ def finetune_local(args, progress=None):
         else:
             emit(f"  {'epoch':<9} {epoch + 1}/{args.epochs}  loss {last:.4f}")
 
-    if n_val > 0 and getattr(args, "score", True):
-        correct, total = _score_quantised(model, params, lora, scale, tokenizer,
-                                          data_path, n_val, rng_seed=seed)
-        if total:
-            emit(f"  {'accuracy':<9} {correct}/{total} held-out calls exact, scored on the "
-                 f"W{WEIGHT_BITS} weights the archive ships")
+    if val_examples and getattr(args, "score", True):
+        correct, total = _score_quantised(model, params, lora, scale, tokenizer, val_examples)
+        emit(f"  {'accuracy':<9} {correct}/{total} held-out calls exact, scored on the "
+             f"W{WEIGHT_BITS} weights the archive ships")
 
     os.makedirs(args.checkpoint_dir, exist_ok=True)
     out = args.out or os.path.join(args.checkpoint_dir, "needle_lora.safetensors")
