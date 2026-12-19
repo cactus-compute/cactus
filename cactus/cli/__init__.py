@@ -10,7 +10,6 @@ COMMANDS = {
     "build": ("model.build", "build_main"),
     "download": ("cli.download", "download"),
     "fetch": ("cli.download", "engine"),
-    "mirage": ("cli.vision", "run"),
     "platform": ("platform", "main"),
     "playground": ("playground.server", "main"),
 }
@@ -20,6 +19,13 @@ SPEECH = {
     "finetune": ("model.whistle_finetune", "finetune_main"),
     "build": ("model.whistle_finetune", "build_main"),
 }
+VISION = {
+    "describe": ("cli.vision", "run"),
+    "extract": ("cli.vision", "run"),
+    "finetune": ("model.mirage_finetune", "finetune_main"),
+    "build": ("model.mirage_finetune", "build_main"),
+}
+VERBS = {"whistle": SPEECH, "mirage": VISION}
 
 
 def main():
@@ -30,9 +36,10 @@ def main():
     if not args.command:
         print(HELP)
         return
-    if args.command == "whistle" and args.verb not in SPEECH:
-        raise SystemExit("cactus whistle playground | compare | finetune | build")
-    module, function = SPEECH[args.verb] if args.command == "whistle" else COMMANDS[args.command]
+    verbs = VERBS.get(args.command)
+    if verbs is not None and args.verb not in verbs:
+        raise SystemExit(f"cactus {args.command} " + " | ".join(verbs))
+    module, function = verbs[args.verb] if verbs else COMMANDS[args.command]
     if module.startswith("model."):
         from .logging import configure
         configure()

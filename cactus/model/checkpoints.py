@@ -88,7 +88,7 @@ def write_checkpoint(path, checkpoint):
     library.save_file(flatten(checkpoint["params"]), os.fspath(path), metadata=metadata)
 
 
-_ADAPTER_FIELDS = ("scale", "base", "rank", "seed", "pieces", "languages")
+_ADAPTER_FIELDS = ("scale", "base", "rank", "seed", "pieces", "languages", "model")
 
 
 def write_adapter(path, adapter):

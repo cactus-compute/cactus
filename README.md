@@ -50,6 +50,8 @@ import cactus
 print(cactus.Mirage().describe("photo.png"))
 ```
 
+`cactus mirage finetune` teaches it your own images with `cactus-compute[train]`, and the [reference](llms.txt) has the data format.
+
 ## MLX language models on Mac
 
 Run CQ checkpoints with the `cactus-mlx` command, included in this package.

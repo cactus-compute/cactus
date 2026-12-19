@@ -1,5 +1,6 @@
 import functools
 import math
+import re
 
 import numpy as np
 import jax
@@ -204,6 +205,22 @@ def head_weight(w, quant, reduce_second_last=False, group_size=CQ_GROUP_SIZE):
                 cq_ste(jnp.swapaxes(x, -1, -2), HEAD_BITS, group_size), -1, -2)
         return cq_ste(x, HEAD_BITS, group_size)
     return jax.lax.cond(quant, fake, lambda x: x, w)
+
+
+def canonical_name(name):
+    n = re.sub(r"^layer\d+\.", "attn.", name)
+    n = re.sub(r"^engrams?_?(\d+)[./]?", r"engram\1.", n).removeprefix("stack/")
+    n = n.replace("layers/block/self_attn/", "attn.").removesuffix("/kernel")
+    n = "embedding" if n == "embedding/embedding" else re.sub(r"^(engram\d+\.)embedding$", r"\1tables", n)
+    return n.replace("/", ".")
+
+
+def scheme_bits(name, bits):
+    if not isinstance(bits, dict):
+        return bits
+    canon = canonical_name(name)
+    hits = [k for k in bits if k != "default" and canon.startswith(k)]
+    return bits[max(hits, key=len)] if hits else bits["default"]
 
 
 def cq_ste_params(params, bits, group_size=CQ_GROUP_SIZE):

@@ -39,7 +39,7 @@ serves the wrong numerics.
 DIRECTORY  (num_tensors records, {REC_SIZE} bytes each, no names):
   u8 dtype, u8 ndim, u16 _pad, u32 shape[4], u64 offset, u64 nbytes,
   u32 group_size, u32 bits.  dtype: 1=FP16, 2=FP32, 3=CQ (bits gives the
-  width: 1, 2, 3 or 4; 5 denotes ternary crumbs; this package writes 4), 4=RAW.
+  width: 1, 2, 3 or 4; 5 denotes ternary crumbs; this package writes 2 and 4), 4=RAW.
 
 TENSOR ORDER (what the runtime indexes by position):
   embedding; per layer [norm_in, q_proj, k_proj, v_proj,
@@ -96,7 +96,7 @@ import struct
 
 import numpy as np
 
-from .quantize import _cq_codebook_np, _cq_hadamard_np, TERNARY_BITS, WEIGHT_BITS
+from .quantize import _cq_codebook_np, _cq_hadamard_np, scheme_bits, TERNARY_BITS, WEIGHT_BITS
 
 TAG = 0x05E12A84
 ALIGN = 64
@@ -182,8 +182,8 @@ def _unpack_ternary_crumbs(packed, in_pad):
 
 
 def _cq_pack(w, bits, group):
-    if bits != WEIGHT_BITS:
-        raise ValueError(f"CQ packing supports bits={WEIGHT_BITS}; got bits={bits}")
+    if bits not in CB_BITS:
+        raise ValueError(f"CQ packing supports bits in {CB_BITS}; got bits={bits}")
     cb = _cq_codebook_np(bits, group)
     H = _cq_hadamard_np(group)
     out, D = w.shape
@@ -228,12 +228,18 @@ def _fp16(name, arr):
     return _Tensor(name, FP16, arr.shape, arr.tobytes())
 
 
+def _fp32(name, arr):
+    arr = np.ascontiguousarray(np.asarray(arr, np.float32))
+    return _Tensor(name, FP32, arr.shape, arr.tobytes())
+
+
 def _q(name, mat, bits, group):
+    bits = scheme_bits(name, bits)
     packed, norms = _cq_pack(np.asarray(mat, np.float32), bits, group)
     return _Tensor(name, CQ, mat.shape, packed.tobytes() + norms.tobytes(), group, bits)
 
 
-def _tensors(params, config, bits, group, audio=None):
+def _tensors(params, config, bits, group, tail=None):
     _, _, orders, heads, sub_dim, sites = _geometry(config)
     num_tables = len(orders) * heads
     embedding = np.asarray(_get(params, ("embedding", "embedding")))
@@ -308,43 +314,51 @@ def _tensors(params, config, bits, group, audio=None):
 
     ts.append(_fp16("final_norm", params["stack"]["final_norm"]["scale"]))
     ts += _head_tensors(params, group)
-    if audio is not None:
-        ts += _audio_tensors(params, audio, bits, group)
+    if tail is not None:
+        ts += tail(params, bits, group)
     return ts
 
 
 AUDIO_MANIFEST_MAGIC = 3246.0
+VISION_MANIFEST_MAGIC = 4721.0
+VISION_STEM_SLOTS = 6
 HADAMARD = ("d1", "d2", "b2", "d3", "d4", "w1a", "w1b", "w2a", "w2b", "w3a", "w3b", "cond_v", "cond_u")
 PROJ = ("q_proj", "k_proj", "v_proj", "gate_proj", "out_proj")
+HCONV = ("gate_conv", "gate_bias", "value_conv", "out_conv")
 
 
-def _audio_tensors(params, cfg, bits, group):
-    from .whistle import mel_matrix
-    ts = [_Tensor("audio.manifest", FP32, (13,), np.asarray([
-        AUDIO_MANIFEST_MAGIC, 1, cfg.text, cfg.enc_layers, cfg.enc_lanes, cfg.conv_kernel, cfg.stem,
-        cfg.stem_stages, cfg.mels, cfg.rate, cfg.fft, cfg.win, cfg.hop], np.float32).tobytes())]
+def _proj(prefix, p, bits, group, i=None):
+    return [_q(f"{prefix}.{n}", np.asarray(p[n]["kernel"] if i is None else p[n]["kernel"][i]).T, bits, group)
+            for n in PROJ]
 
-    def proj(prefix, p, i):
-        return [_q(f"{prefix}.{n}", np.asarray(p[n]["kernel"][i]).T, bits, group) for n in PROJ]
 
+def _cross_tensors(params, layers, bits, group):
     b = params["stack"]["layers"]["block"]
     ca = b["cross_attn"]
-    for i in range(cfg.dec_layers):
+    ts = []
+    for i in range(layers):
         ts.append(_fp16(f"layer{i:02d}.cross_norm", b["cross_norm"]["scale"][i]))
-        ts += proj(f"layer{i:02d}.cross", ca, i)
+        ts += _proj(f"layer{i:02d}.cross", ca, bits, group, i)
         ts += [
             _fp16(f"layer{i:02d}.cross_q_norm", ca["q_norm"]["scale"][i]),
             _fp16(f"layer{i:02d}.cross_k_norm", ca["k_norm"]["scale"][i]),
             _fp16(f"layer{i:02d}.post_cross_norm", b["post_cross_norm"]["scale"][i]),
             _fp16(f"layer{i:02d}.cross_gate", np.asarray(b["cross_gate"][i]).reshape(1)),
         ]
-    ts.append(_fp16("pe_gate", np.asarray(params["pe_gate"]).reshape(1)))
+    return ts + [_fp16("pe_gate", np.asarray(params["pe_gate"]).reshape(1))]
+
+
+def audio_tensors(params, bits, group, cfg):
+    from .whistle import mel_matrix
+    ts = [_fp32("audio.manifest", [AUDIO_MANIFEST_MAGIC, 1, cfg.text, cfg.enc_layers, cfg.enc_lanes, cfg.conv_kernel,
+                                   cfg.stem, cfg.stem_stages, cfg.mels, cfg.rate, cfg.fft, cfg.win, cfg.hop])]
+    ts += _cross_tensors(params, cfg.dec_layers, bits, group)
 
     e = params["encoder"]["layers"]["block"]
     for i in range(cfg.enc_layers):
         ts += [_fp16(f"encoder{i:02d}.{n}", e[n]["scale"][i]) for n in (
             "pre_hada_norm_0", "ZCRMSNorm_0", "post_attn_norm", "conv_norm", "conv_out_norm", "pre_hada_norm")]
-        ts += proj(f"encoder{i:02d}", e["self_attn"], i)
+        ts += _proj(f"encoder{i:02d}", e["self_attn"], bits, group, i)
         ts += [
             _fp16(f"encoder{i:02d}.q_norm", e["self_attn"]["q_norm"]["scale"][i]),
             _fp16(f"encoder{i:02d}.k_norm", e["self_attn"]["k_norm"]["scale"][i]),
@@ -374,6 +388,88 @@ def _audio_tensors(params, cfg, bits, group):
     mel = mel_matrix(cfg)
     ts.append(_Tensor("mel", FP32, mel.shape, mel.tobytes()))
     return ts
+
+
+def _taps(name, arr, size):
+    return _fp16(name, np.asarray(arr).reshape(size, -1))
+
+
+def _vision_manifest(cfg):
+    from .mirage import CHARSET, CROP_HEIGHT, CROP_WIDTH, LANGUAGES
+    stem = list(cfg.stem) + [0] * (VISION_STEM_SLOTS - len(cfg.stem))
+    return _fp32("vision.manifest", [
+        VISION_MANIFEST_MAGIC, cfg.text, cfg.canvas, len(cfg.stem), *stem, cfg.body_layers, cfg.hconv_kernel,
+        cfg.mix_kernel, cfg.attn_layers, cfg.attn_heads, cfg.attn_kv_heads, cfg.attn_qk_dim, cfg.attn_v_dim,
+        cfg.enc_rope, len(LANGUAGES), cfg.detections, cfg.regions, cfg.reads, cfg.dense_dim, cfg.reader_dim,
+        cfg.stride, CROP_HEIGHT, CROP_WIDTH, len(CHARSET), cfg.registers, cfg.reader_blocks, 1, 1, 1, 1, 1])
+
+
+def _dense_tensors(params, bits, group):
+    d = params["dense"]
+
+    def block(norm, dw, pw):
+        return [_fp16(f"dense.{norm}", d[norm]["scale"]), _taps(f"dense.{dw}", d[dw], 9),
+                _fp16(f"dense.{pw}", d[pw]["kernel"])]
+
+    ts = [_fp16("dense.coarse", d["coarse"]["kernel"]), _fp16("dense.fine", d["fine"]["kernel"]),
+          _fp16("dense.mid", d["mid"]["kernel"]), *block("neck_norm", "neck_dw", "neck_pw")]
+    for i in range(3):
+        ts += block(f"block_norm_{i}", f"dw_{i}", f"pw_{i}")
+    ts += [_fp16("dense.final_norm", d["final_norm"]["scale"]), _fp32("dense.out", d["out"]["kernel"]),
+           _fp32("dense.bias", d["bias"]), _fp16("dense.edge", d["edge"]["kernel"])]
+    for prefix, name in (("proto", "protos"), ("coef", "coef")):
+        for i in range(2):
+            ts += block(f"{prefix}_norm_{i}", f"{prefix}_dw_{i}", f"{prefix}_pw_{i}")
+        ts += [_fp16(f"dense.{prefix}_final_norm", d[f"{prefix}_final_norm"]["scale"]),
+               _fp32(f"dense.{name}", d[name]["kernel"])]
+    return ts + [_fp16("slot_proj", params["slot_proj"]["kernel"]), _fp16("slot_norm", params["slot_norm"]["scale"]),
+                 _q("slot_pool", np.asarray(params["slot_pool"]["kernel"]).T, bits, group)]
+
+
+def _reader_tensors(params, cfg, bits, group):
+    from .mirage import CHARSET
+    r = params["reader"]
+    ts = [_taps("reader.w0", r["w0"], 27), _fp16("reader.stage_norm_0", r["stage_norm_0"]["scale"])]
+    for i in range(3):
+        ts += [_taps(f"reader.dw_{i}", r[f"dw_{i}"], 9), _q(f"reader.pw_{i}", np.asarray(r[f"pw_{i}"]["kernel"]).T, bits, group),
+               _fp16(f"reader.stage_norm_{i + 1}", r[f"stage_norm_{i + 1}"]["scale"])]
+    for i in range(cfg.reader_blocks):
+        ts += [_fp16(f"reader.norm_{i}", r[f"norm_{i}"]["scale"]), _taps(f"reader.mix_{i}", r[f"mix_{i}"], 5),
+               _q(f"reader.up_{i}", np.asarray(r[f"up_{i}"]["kernel"]).T, bits, group),
+               _q(f"reader.down_{i}", np.asarray(r[f"down_{i}"]["kernel"]).T, bits, group)]
+    return ts + [_fp16("reader.final_norm", r["final_norm"]["scale"]),
+                 _q("reader.out", np.asarray(r["out"]["kernel"]).T, bits, group), _fp32("reader.out_bias", r["out"]["bias"]),
+                 _fp32("reader.charset", [ord(c) for c in CHARSET])]
+
+
+def vision_tensors(params, bits, group, cfg):
+    ts = [_vision_manifest(cfg), *_cross_tensors(params, cfg.dec_layers, bits, group)]
+    stem = params["stem"]
+    ts += [_taps("stem.w0", stem["w0"], 27), _fp16("stem.norm_0", stem["norm_0"]["scale"])]
+    for i in range(1, len(cfg.stem)):
+        ts += [_taps(f"stem.dw_{i}", stem[f"dw_{i}"], 9), _fp16(f"stem.pw_{i}", stem[f"pw_{i}"]["kernel"]),
+               _fp16(f"stem.norm_{i}", stem[f"norm_{i}"]["scale"])]
+    for i in range(cfg.body_layers):
+        b, name = params[f"body_{i}"], f"body{i:02d}"
+        m = b["mix"]
+        ts += [_fp16(f"{name}.mix_norm", b["mix_norm"]["scale"]),
+               _taps(f"{name}.dw_value", m["dw_value"], cfg.mix_kernel ** 2), _fp16(f"{name}.b_value", m["b_value"]),
+               _taps(f"{name}.dw_gate", m["dw_gate"], cfg.mix_kernel ** 2), _fp16(f"{name}.b_gate", m["b_gate"]),
+               _taps(f"{name}.dw_down", m["dw_down"], cfg.mix_kernel ** 2), _fp16(f"{name}.hconv_norm", b["hconv_norm"]["scale"]),
+               *[_fp16(f"{name}.{k}", b["hconv"][k]) for k in HCONV],
+               _fp16(f"{name}.grn_gamma", b["grn"]["gamma"]), _fp16(f"{name}.grn_beta", b["grn"]["beta"])]
+    for i in range(cfg.attn_layers):
+        b, name = params[f"top_{i}"], f"top{i:02d}"
+        ts += [_fp16(f"{name}.attn_norm", b["attn_norm"]["scale"]), *_proj(name, b["self_attn"], bits, group),
+               _fp16(f"{name}.q_norm", b["self_attn"]["q_norm"]["scale"]),
+               _fp16(f"{name}.k_norm", b["self_attn"]["k_norm"]["scale"]),
+               _fp16(f"{name}.post_attn_norm", b["post_attn_norm"]["scale"]),
+               _fp16(f"{name}.attn_gate", np.asarray(b["attn_gate"]).reshape(1)),
+               _fp16(f"{name}.hconv_norm", b["hconv_norm"]["scale"]), *[_fp16(f"{name}.{k}", b["hconv"][k]) for k in HCONV]]
+    ts += [_fp16("enc_norm", params["enc_norm"]["scale"]), _fp16("registers", params["registers"]),
+           *[_fp16(f"level_norm_{i}", params[f"level_norm_{i}"]["scale"]) for i in range(cfg.attn_layers)],
+           _fp16("level_gates", params["level_gates"])]
+    return ts + _dense_tensors(params, bits, group) + _reader_tensors(params, cfg, bits, group)
 
 
 HEAD_MATRICES = ("probes", "query", "proj")
@@ -470,9 +566,9 @@ def read_tokenizer_blob(path):
     raise ValueError(f"{path} carries no tokenizer")
 
 
-def _pack_cact(params, config, bits, group, tokenizer, kv_window=0, audio=None):
+def _pack_cact(params, config, bits, group, tokenizer, kv_window=0, tail=None):
     params = {k: v for k, v in params.items()}
-    ts = _tensors(params, config, bits, group, audio)
+    ts = _tensors(params, config, bits, group, tail)
     vocab = int(config.vocab_size)
     out_vocab = int(getattr(config, "out_vocab", 0) or 0)
     if out_vocab > vocab:
@@ -527,8 +623,8 @@ def _pack_cact(params, config, bits, group, tokenizer, kv_window=0, audio=None):
 
 
 def write_export(params, config, path, bits=WEIGHT_BITS, group=128, tokenizer=None,
-                 kv_window=0, audio=None):
-    buf, n = _pack_cact(params, config, bits, group, tokenizer, kv_window, audio)
+                 kv_window=0, tail=None):
+    buf, n = _pack_cact(params, config, bits, group, tokenizer, kv_window, tail)
     with open(path, "wb") as f:
         f.write(buf)
     return {"path": path, "bytes": len(buf), "tensors": n}

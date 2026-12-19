@@ -75,12 +75,16 @@ class WhistleConfig:
         return self.text + self.languages.index(language)
 
     def cactus(self):
-        return TransformerConfig(
-            vocab_size=self.vocab, d_model=self.dim, num_heads=self.heads, num_kv_heads=self.kv_heads,
-            num_layers=self.dec_layers, qk_head_dim=self.qk_dim, v_head_dim=self.v_dim, rope_theta=self.rope,
-            max_seq_len=self.max_tokens, engram_orders=self.orders, engram_heads=self.hashes,
-            engram_slots=self.slots, engram_layers=self.sites, global_layers=(), sliding_window=0,
-            mhc_lanes=self.lanes, qkv_conv_taps=self.taps)
+        return decoder_config(self)
+
+
+def decoder_config(cfg):
+    return TransformerConfig(
+        vocab_size=cfg.vocab, d_model=cfg.dim, num_heads=cfg.heads, num_kv_heads=cfg.kv_heads,
+        num_layers=cfg.dec_layers, qk_head_dim=cfg.qk_dim, v_head_dim=cfg.v_dim, rope_theta=cfg.rope,
+        max_seq_len=cfg.max_tokens, engram_orders=cfg.orders, engram_heads=cfg.hashes,
+        engram_slots=cfg.slots, engram_layers=cfg.sites, global_layers=(), sliding_window=0,
+        mhc_lanes=cfg.lanes, qkv_conv_taps=cfg.taps)
 
 
 def mel_matrix(cfg):
@@ -327,12 +331,7 @@ class Whistle(nn.Module):
         self.stem = Stem(c, dt)
         self.encoder = LaneStack(c.enc_layers, c.enc_lanes, c.dim, partial(EncoderBlock, c, dt), dtype=dt,
                                  remat=c.remat, unroll=c.scan_unroll)
-        self.embedding = nn.Embed(c.vocab, c.dim, embedding_init=jinit.normal(stddev=0.02))
-        self.stack = LaneStack(c.dec_layers, c.lanes, c.dim, partial(DecoderBlock, c, dt), c.sites, dtype=dt,
-                               remat=c.remat, unroll=c.scan_unroll)
-        orders, heads, sub_dim = engram_geometry(c.cactus())
-        self.engrams = [Engram(c.dim, len(orders) * heads, c.slots, sub_dim, c.dec_layers, max(orders), dt)
-                        for _ in c.sites]
+        self.embedding, self.stack, self.engrams = decoder_modules(c, dt)
         self.pe_gate = self.param("pe_gate", jinit.zeros, ())
 
     def encode(self, wav, lengths, quant=False):
@@ -345,28 +344,36 @@ class Whistle(nn.Module):
         rope = precompute_rope_freqs(c.qk_dim, x.shape[1], c.rope)
         return self.encoder(x, quant=quant, mask=mask, valid=seen[..., None], rope=rope), lengths
 
-    def decode(self, tokens, enc, lengths, quant=False):
-        c = self.cfg
-        pe = nn.sigmoid(self.pe_gate).astype(enc.dtype) * sinusoids(c, enc.shape[1]).astype(enc.dtype)
-        mem, mem_mask = _aq(enc + pe, quant), jnp.arange(enc.shape[1]) < lengths[:, None]
-        mask = make_causal_mask(tokens.shape[1])
-        rope = precompute_rope_freqs(c.qk_dim, tokens.shape[1], c.rope)
-        x = self.embedding(tokens) * math.sqrt(c.dim)
-        orders, heads, _ = engram_geometry(c.cactus())
-        indices = engram_indices(tokens, orders, heads, c.slots, 0)
-        ngram_ok = jnp.stack([_mask_diag(mask, o - 1) for o in orders for _ in range(heads)], axis=-1)
-        tap_ok = jnp.stack([_mask_diag(mask, j * max(orders)) for j in range(ENGRAM_CONV_TAPS)])
-        pairs = [e(indices, ngram_ok, tap_ok, quant=quant) for e in self.engrams]
-        kv = (jnp.stack([k for k, _ in pairs]), jnp.stack([v for _, v in pairs])) if pairs else None
-        return self.stack(x, quant=quant, mask=mask, rope=rope, engram_kv=kv, mem=mem, mem_mask=mem_mask)
-
     def logits(self, tokens, enc, frames, quant=False):
-        x = self.decode(tokens, enc, frames, quant)
-        return _aq(x, quant).astype(jnp.float32) @ self.embedding.embedding.T.astype(jnp.float32)
+        pe = nn.sigmoid(self.pe_gate).astype(enc.dtype) * sinusoids(self.cfg, enc.shape[1]).astype(enc.dtype)
+        return attend(self, tokens, _aq(enc + pe, quant), jnp.arange(enc.shape[1]) < frames[:, None], quant)
 
     def __call__(self, wav, lengths, tokens, quant=False):
         enc, frames = self.encode(wav, lengths, quant)
         return self.logits(tokens, enc, frames, quant)
+
+
+def decoder_modules(c, dt):
+    orders, heads, sub_dim = engram_geometry(c.cactus())
+    return (nn.Embed(c.vocab, c.dim, embedding_init=jinit.normal(stddev=0.02)),
+            LaneStack(c.dec_layers, c.lanes, c.dim, partial(DecoderBlock, c, dt), c.sites, dtype=dt,
+                      remat=c.remat, unroll=c.scan_unroll),
+            [Engram(c.dim, len(orders) * heads, c.slots, sub_dim, c.dec_layers, max(orders), dt) for _ in c.sites])
+
+
+def attend(model, tokens, mem, mem_mask, quant):
+    c = model.cfg
+    mask = make_causal_mask(tokens.shape[1])
+    rope = precompute_rope_freqs(c.qk_dim, tokens.shape[1], c.rope)
+    x = model.embedding(tokens) * math.sqrt(c.dim)
+    orders, heads, _ = engram_geometry(c.cactus())
+    indices = engram_indices(tokens, orders, heads, c.slots, 0)
+    ngram_ok = jnp.stack([_mask_diag(mask, o - 1) for o in orders for _ in range(heads)], axis=-1)
+    tap_ok = jnp.stack([_mask_diag(mask, j * max(orders)) for j in range(ENGRAM_CONV_TAPS)])
+    pairs = [e(indices, ngram_ok, tap_ok, quant=quant) for e in model.engrams]
+    kv = (jnp.stack([k for k, _ in pairs]), jnp.stack([v for _, v in pairs])) if pairs else None
+    x = model.stack(x, quant=quant, mask=mask, rope=rope, engram_kv=kv, mem=mem, mem_mask=mem_mask)
+    return _aq(x, quant).astype(jnp.float32) @ model.embedding.embedding.T.astype(jnp.float32)
 
 
 def load_whistle(path):

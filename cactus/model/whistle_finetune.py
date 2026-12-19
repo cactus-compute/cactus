@@ -246,10 +246,12 @@ def rung(params, cfg, layers):
 
 
 def build(params, cfg, tokenizer, out):
-    from .export import write_export
+    from functools import partial
+    from .export import audio_tensors, write_export
     from .quantize import WEIGHT_BITS
     cfg = replace(cfg, text=tokenizer.text, languages=tokenizer.languages)
-    return write_export(params, cfg.cactus(), out, bits=WEIGHT_BITS, tokenizer=tokenizer.blob(), audio=cfg)
+    return write_export(params, cfg.cactus(), out, bits=WEIGHT_BITS, tokenizer=tokenizer.blob(),
+                        tail=partial(audio_tensors, cfg=cfg))
 
 
 def finetune_main(args):

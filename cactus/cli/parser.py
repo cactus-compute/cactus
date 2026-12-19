@@ -13,7 +13,7 @@ HELP = """usage: cactus <command> [options]
   fetch          fetch the engine library for this platform
   playground     serve the browser playground
   whistle        speech to text: playground | compare | finetune | build
-  mirage         vision: describe | extract
+  mirage         vision: describe | extract | finetune | build
 
 cactus <command> --help for the options of one command.
 Check the readme for the rest."""
@@ -204,5 +204,24 @@ def parser():
         v.add_argument("--options", default="{}", help="JSON options for cactus_describe")
         if verb == "extract":
             v.add_argument("--form", required=True, help="JSON file containing the ordered form fields")
+    v = verbs.add_parser("finetune")
+    v.add_argument("train", type=str,
+                   help='Training JSONL of {"image": path, "answer": what describe should return, "language": code}, '
+                        "one image per line")
+    v.add_argument("validation", type=str, help="Validation JSONL, scored after every epoch")
+    v.add_argument("test", type=str, help="Test JSONL, scored once after training through the engine")
+    v.add_argument("--checkpoint", type=str, default=None,
+                   help="Base checkpoint (default: checkpoints/mirage.safetensors, downloaded if missing)")
+    v.add_argument("--epochs", type=int, default=3)
+    v.add_argument("--batch-size", type=int, default=16)
+    v.add_argument("--lr", type=float, default=3e-4)
+    v.add_argument("--lora-rank", type=int, default=16, help="LoRA adapter rank (default: 16)")
+    v.add_argument("--lora-alpha", type=float, default=32.0, help="LoRA scaling alpha (default: 32)")
+    v.add_argument("--seed", type=int, default=0, help="Random seed for LoRA init and epoch shuffling")
+    v.add_argument("--checkpoint-dir", type=str, default="checkpoints")
+    v.add_argument("--out", type=str, default=None, help="Output adapter path (.safetensors)")
+    v = verbs.add_parser("build")
+    v.add_argument("--lora", type=str, default=None, help="LoRA adapter to merge (default: copy the published archive)")
+    v.add_argument("--out", type=str, default=None, help="Output .cact path (default: mirage.cact)")
 
     return parser
