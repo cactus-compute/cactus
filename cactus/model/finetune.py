@@ -225,7 +225,8 @@ def _score_quantised(model, params, lora, scale, tokenizer, held):
     """Exact-call accuracy of the held-out split under the export's numerics.
 
     The float model is not what ships: `cactus build` writes CQ W4 weights, so a
-    fine-tune is scored through the same quantisation the archive uses.
+    fine-tune is scored through the same quantisation the archive uses, and the
+    answer starts inside the reasoning block, as the engine starts it.
     """
     from .run import generate
     from .quantize import cq_ste_params, WEIGHT_BITS
@@ -233,8 +234,8 @@ def _score_quantised(model, params, lora, scale, tokenizer, held):
     merged = cq_ste_params(merge_lora(params, lora, scale), WEIGHT_BITS)
     correct = 0
     for example in held:
-        pieces, target, _ = render_example(example)
-        text = generate(model, merged, tokenizer, pieces, max_new_tokens=96,
+        (head, turn), target, _ = render_example(example)
+        text = generate(model, merged, tokenizer, (head, turn + THINK_START + "\n"), max_new_tokens=96,
                         temperature=0.0, stream=False)
         correct += _calls_of(text) == _calls_of(target)
     return correct, len(held)

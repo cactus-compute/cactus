@@ -196,6 +196,26 @@ def test_held_out_calls_compare_by_value():
     assert _calls_of(one) != _calls_of(block([{"name": "f", "arguments": {"level": 10, "on": 1, "tags": ["a"]}}]))
 
 
+def test_held_out_calls_are_decoded_from_inside_the_reasoning_block(monkeypatch):
+    from cactus.model import finetune, quantize, run
+    from cactus.model.tokenizer import THINK_START, THINK_END, TOOL_CALL_START, TOOL_CALL_END
+
+    call = TOOL_CALL_START + '[{"name":"f","arguments":{}}]' + TOOL_CALL_END
+    prompts = []
+
+    def generate(model, params, tokenizer, pieces, **options):
+        prompts.append(pieces)
+        return "derived\n" + THINK_END + "\n" + call
+
+    monkeypatch.setattr(finetune, "render_example", lambda example: (("head", "turn"), call, True))
+    monkeypatch.setattr(finetune, "merge_lora", lambda params, lora, scale: params)
+    monkeypatch.setattr(quantize, "cq_ste_params", lambda params, bits: params)
+    monkeypatch.setattr(run, "generate", generate)
+
+    assert finetune._score_quantised(None, {}, {}, 1.0, None, [{"query": "q"}]) == (1, 1)
+    assert prompts == [("head", "turn" + THINK_START + "\n")]
+
+
 def test_examples_longer_than_the_window_are_skipped_not_cut(tok, tmp_path, capsys):
     from cactus.model.finetune import load_jsonl
 
