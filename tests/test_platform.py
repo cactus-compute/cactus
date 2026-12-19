@@ -274,9 +274,10 @@ def test_data_and_tool_files_are_utf8_whatever_the_locale(tmp_path, monkeypatch,
     import types
 
     import cactus.model.finetune as finetune
+    import cactus.model.generate as generate
     import cactus.platform as platform
 
-    for module in (finetune, platform):
+    for module in (finetune, generate, platform):
         monkeypatch.setattr(module, "open", _locale_open(locale_encoding), raising=False)
     query = "set the café lights to 22°C and play 🎵"
     tools = [{"name": "set_lights", "description": "Réglez la lumière à 22°C",
@@ -294,9 +295,9 @@ def test_data_and_tool_files_are_utf8_whatever_the_locale(tmp_path, monkeypatch,
     def generate_dataset(tools, num_samples, **kwargs):
         seen["generate"] = tools
         return [{"query": query, "tools": tools, "answers": []}]
-    monkeypatch.setattr(finetune, "generate_dataset", generate_dataset)
+    monkeypatch.setattr(generate, "generate_dataset", generate_dataset)
     out = tmp_path / "generated.jsonl"
-    finetune.generate_main(types.SimpleNamespace(
+    generate.generate_main(types.SimpleNamespace(
         model=None, workers=1, tools=str(tools_path), output=str(out), num_samples=1,
         batch_size=1, augment=None))
     assert seen["generate"] == tools

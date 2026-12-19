@@ -70,7 +70,8 @@ def _finetune_worker(tools_json, api_key, samples, engine):
     try:
         _FT.update(running=True, step="generating data", log=[], checkpoint=None, error=None)
         from ..model.build import build_main
-        from ..model.finetune import generate_dataset, finetune_local, DEFAULT_BASE
+        from ..model.finetune import finetune_local, DEFAULT_BASE
+        from ..model.generate import generate_dataset
 
         tools = json.loads(tools_json)
         rows = generate_dataset(

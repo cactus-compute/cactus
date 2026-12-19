@@ -6,7 +6,7 @@ from .parser import HELP, parser
 COMMANDS = {
     "run": ("model.run", "main"),
     "finetune": ("model.finetune", "finetune_local"),
-    "generate-data": ("model.finetune", "generate_main"),
+    "generate-data": ("model.generate", "generate_main"),
     "build": ("model.build", "build_main"),
     "download": ("cli.download", "download"),
     "fetch": ("cli.download", "engine"),

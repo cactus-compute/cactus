@@ -5,7 +5,7 @@ import pytest
 
 
 def test_parse_array_variants():
-    from cactus.model.finetune import _parse_array
+    from cactus.model.generate import _parse_array
 
     assert len(_parse_array('[{"query":"q","answers":[]}]')) == 1
     assert len(_parse_array('Sure!\n[{"query":"q","answers":[]}]\nDone.')) == 1
@@ -17,7 +17,7 @@ def test_parse_array_variants():
 
 
 def test_collect_tools_dedups_by_name():
-    from cactus.model.finetune import _collect_tools
+    from cactus.model.generate import _collect_tools
 
     examples = [{"tools": [{"name": "a"}, {"name": "b"}]},
                 {"tools": [{"name": "a"}, {"name": "c"}]}]
@@ -25,35 +25,35 @@ def test_collect_tools_dedups_by_name():
 
 
 def test_generate_examples_attaches_tools(monkeypatch):
-    from cactus.model import finetune
+    from cactus.model import generate
 
     tools = [{"name": "f", "parameters": {"type": "object", "properties": {}}}]
-    monkeypatch.setattr(finetune, "_openrouter",
+    monkeypatch.setattr(generate, "_openrouter",
                         lambda *a, **k: '[{"query":"q","reasoning":"r",'
                                         '"answers":[{"name":"f","arguments":{}}]}]')
-    rows = finetune.generate_examples(tools, n=1, api_key="test-key")
+    rows = generate.generate_examples(tools, n=1, api_key="test-key")
     assert len(rows) == 1
     assert rows[0]["tools"] == tools
 
 
 def test_generate_examples_requires_api_key(monkeypatch):
-    from cactus.model import finetune
+    from cactus.model import generate
 
     monkeypatch.delenv("OPENROUTER_API_KEY", raising=False)
     with pytest.raises(RuntimeError):
-        finetune.generate_examples([{"name": "f"}], n=1)
+        generate.generate_examples([{"name": "f"}], n=1)
 
 
 def test_openrouter_url_can_be_overridden_from_environment(monkeypatch):
     monkeypatch.setenv("OPENROUTER_URL", "https://gateway.example.test/v1/chat")
-    from cactus.model import finetune
-    importlib.reload(finetune)
+    from cactus.model import generate
+    importlib.reload(generate)
 
     try:
-        assert finetune.OPENROUTER_URL == "https://gateway.example.test/v1/chat"
+        assert generate.OPENROUTER_URL == "https://gateway.example.test/v1/chat"
     finally:
         monkeypatch.delenv("OPENROUTER_URL", raising=False)
-        importlib.reload(finetune)
+        importlib.reload(generate)
 
 
 def _unique_generator():
@@ -69,27 +69,27 @@ def _unique_generator():
 
 
 def test_generate_dataset_hits_target_concurrently(monkeypatch):
-    from cactus.model import finetune
+    from cactus.model import generate
 
     monkeypatch.setenv("OPENROUTER_API_KEY", "test-key")
-    monkeypatch.setattr(finetune, "generate_examples", _unique_generator())
-    rows = finetune.generate_dataset([{"name": "f"}], 10, batch_size=3, workers=4)
+    monkeypatch.setattr(generate, "generate_examples", _unique_generator())
+    rows = generate.generate_dataset([{"name": "f"}], 10, batch_size=3, workers=4)
     assert len(rows) == 10
-    assert len({finetune._dedup_key(r) for r in rows}) == 10
+    assert len({generate._dedup_key(r) for r in rows}) == 10
 
 
 def test_generate_dataset_dedups_and_terminates(monkeypatch):
-    from cactus.model import finetune
+    from cactus.model import generate
 
     monkeypatch.setenv("OPENROUTER_API_KEY", "test-key")
-    monkeypatch.setattr(finetune, "generate_examples",
+    monkeypatch.setattr(generate, "generate_examples",
                         lambda tools, n=1, **k: [{"tools": tools, "query": "same", "answers": []}])
-    rows = finetune.generate_dataset([{"name": "f"}], 5, batch_size=1, workers=2)
+    rows = generate.generate_dataset([{"name": "f"}], 5, batch_size=1, workers=2)
     assert len(rows) == 1
 
 
 def test_augment_jsonl_appends_generated(monkeypatch, tmp_path):
-    from cactus.model import finetune
+    from cactus.model import generate
 
     monkeypatch.setenv("OPENROUTER_API_KEY", "test-key")
     tools = [{"name": "f", "parameters": {"type": "object", "properties": {}}}]
@@ -97,7 +97,18 @@ def test_augment_jsonl_appends_generated(monkeypatch, tmp_path):
     with open(src, "w") as handle:
         handle.write(json.dumps({"tools": tools, "query": "seed", "answers": []}) + "\n")
 
-    monkeypatch.setattr(finetune, "generate_examples", _unique_generator())
-    out = finetune.augment_jsonl(str(src), num_samples=3, out_path=str(tmp_path / "out.jsonl"))
+    monkeypatch.setattr(generate, "generate_examples", _unique_generator())
+    out = generate.augment_jsonl(str(src), num_samples=3, out_path=str(tmp_path / "out.jsonl"))
     lines = [line for line in open(out) if line.strip()]
     assert len(lines) == 1 + 3
+
+
+def test_generating_data_needs_no_training_dependencies(monkeypatch):
+    import sys
+
+    for name in ("numpy", "sentencepiece", "jax"):
+        monkeypatch.setitem(sys.modules, name, None)
+    monkeypatch.delitem(sys.modules, "cactus.model.generate", raising=False)
+    generate = importlib.import_module("cactus.model.generate")
+
+    assert len(generate._parse_array('[{"query":"q","answers":[]}]')) == 1
