@@ -1,4 +1,4 @@
 # Runtime dependencies
-huggingface_hub
+huggingface_hub>=1.0
 Pillow>=10
 pydantic>=2.11

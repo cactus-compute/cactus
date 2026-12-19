@@ -6,7 +6,7 @@ requires-python = ">=3.9"
 readme = "README.md"
 license = { text = "Apache-2.0" }
 dependencies = [
-    "huggingface_hub",
+    "huggingface_hub>=1.0",
     "Pillow>=10",
     "pydantic>=2.11",
 ]
