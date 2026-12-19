@@ -91,6 +91,25 @@ def _load_base(lib, generation):
     _active.pop(generation, None)
 
 
+_BLOCKED_BY_APP_CONTROL = 4551
+
+
+def load_library(path):
+    try:
+        return ctypes.CDLL(path)
+    except OSError as error:
+        if getattr(error, "winerror", None) != _BLOCKED_BY_APP_CONTROL:
+            raise
+        raise OSError(
+            f"Windows blocked the Cactus engine at {path} ({error}). Smart App Control blocks unsigned "
+            "DLLs it has no reputation for. Run Cactus under WSL2, or turn Smart App Control off in "
+            "Windows Security > App & browser control, though some Windows versions can't turn it back "
+            "on without a reset. If it is already off, another App Control policy blocked the file, "
+            "such as Windows in S mode or a policy set by your organization. "
+            "See https://github.com/cactus-compute/cactus/issues/181"
+        ) from error
+
+
 def _load_cdll(generation):
     """Load the engine, retrying with the other libc build if the first is wrong.
 
@@ -99,7 +118,7 @@ def _load_cdll(generation):
     """
     path = _library_path(generation)
     try:
-        return ctypes.CDLL(path)
+        return load_library(path)
     except OSError as first:
         from . import fetch
 
