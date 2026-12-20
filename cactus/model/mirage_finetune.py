@@ -14,6 +14,7 @@ DEFAULT_BASE = "checkpoints/mirage.safetensors"
 FULL_PRECISION = ("stem/", "dense/", "slot_proj/")
 FP32 = ("dense/out/", "dense/bias")
 MATCH = 0.5
+PROMPT = 2
 DETECTION, REGION = 0xE400, 0xE600
 REFS = re.compile(f"([{chr(DETECTION)}-{chr(REGION + 0x1FF)}]+)")
 ENTITY_MARKS = (" #", " @", " [", " (", " *", " {")
@@ -150,9 +151,10 @@ class Tokens:
     def encode(self, language, trace, lines):
         from .tokenizer import THINK_END, THINK_START
         ids = [self.cfg.bos, self.cfg.tag(language), *self.sp.encode(THINK_START + trace + THINK_END)]
+        body = len(ids)
         for part in REFS.split("\n".join(lines)):
             ids += [self.ref(c) for c in part] if REFS.fullmatch(part) else self.middle.encode(part) if part else []
-        return ids + [self.cfg.eos]
+        return ids + [self.cfg.eos], body
 
 
 def read_rows(path):
@@ -199,10 +201,12 @@ def prepare(rows, look, frozen, cfg, tokens, base):
         mem, mem_mask, found = look(frozen, pixels[None], extent[None])
         objects, regions = (list(source_boxes(np.asarray(boxes)[0], int(count[0]), extent, cfg)) for boxes, _, count in found)
         lines, *missed = render(answer, objects, regions)
-        trace = answer.get("reasoning") or base.describe(image, language=language).get("reasoning") or ""
-        counts += [*missed, not answer.get("reasoning")]
-        items.append({"mem": np.asarray(mem[0]), "mem_mask": np.asarray(mem_mask[0]), "lines": lines,
-                      "ids": tokens.encode(language, trace, lines), "image": image, "language": language,
+        given = answer.get("reasoning")
+        trace = given or base.describe(image, language=language).get("reasoning") or ""
+        ids, body = tokens.encode(language, trace, lines)
+        counts += [*missed, not given]
+        items.append({"mem": np.asarray(mem[0]), "mem_mask": np.asarray(mem_mask[0]), "lines": lines, "ids": ids,
+                      "start": PROMPT if given else body, "image": image, "language": language,
                       "objects": objects, "regions": regions})
     return items, counts
 
@@ -211,7 +215,14 @@ def _arrays(items, idx, length):
     tokens = np.zeros((len(idx), length), np.int32)
     for row, i in enumerate(idx):
         tokens[row, :len(items[i]["ids"])] = items[i]["ids"]
-    return (np.stack([items[i]["mem"] for i in idx]), np.stack([items[i]["mem_mask"] for i in idx]), tokens)
+    return (np.stack([items[i]["mem"] for i in idx]), np.stack([items[i]["mem_mask"] for i in idx]), tokens,
+            np.array([items[i]["start"] for i in idx], np.int32))
+
+
+def loss_mask(tokens, start, pad):
+    import jax.numpy as jnp
+    targets = tokens[:, 1:]
+    return targets, (targets != pad) & (jnp.arange(1, tokens.shape[1])[None] >= start[:, None])
 
 
 def tuned(frozen, params, lora, scale):
@@ -308,7 +319,7 @@ def finetune_main(args):
     if texts:
         print(f"  {'text':<9} {texts} boxes match no text line slot and are left to the reader")
     if traced:
-        print(f"  {'reasoning':<9} Mirage's own for {traced} rows without one")
+        print(f"  {'reasoning':<9} Mirage's own for {traced} rows without one, with no loss on it")
 
     model = Mirage(cfg)
     print(f"  {'numerics':<9} CQ embedding and mHC 4-bit, the rest 2-bit, STE + A8 (matches export)")
@@ -319,11 +330,10 @@ def finetune_main(args):
     lora = init_lora(params, paths, args.lora_rank, jax.random.PRNGKey(seed))
     print(f"  {'lora':<9} rank {args.lora_rank}  alpha {args.lora_alpha:g}  {len(paths)} weight groups")
 
-    def loss_fn(lora, mem, mem_mask, ids):
+    def loss_fn(lora, mem, mem_mask, ids, start):
         logits = model.apply({"params": tuned(frozen, params, lora, scale)}, ids[:, :-1], mem, mem_mask, True,
                              method=Mirage.logits)
-        targets = ids[:, 1:]
-        mask = (targets != cfg.pad) & (jnp.arange(targets.shape[1]) > 0)
+        targets, mask = loss_mask(ids, start, cfg.pad)
         ce = optax.softmax_cross_entropy_with_integer_labels(logits, targets)
         return (ce * mask).sum() / jnp.maximum(mask.sum(), 1.0)
 
@@ -337,8 +347,8 @@ def finetune_main(args):
     print(f"  {'schedule':<9} {total_steps} steps  warmup {warmup}  cosine decay  clip 1.0  (compiling...)")
 
     @jax.jit
-    def train_step(lora, opt_state, mem, mem_mask, ids):
-        loss, grads = jax.value_and_grad(loss_fn)(lora, mem, mem_mask, ids)
+    def train_step(lora, opt_state, mem, mem_mask, ids, start):
+        loss, grads = jax.value_and_grad(loss_fn)(lora, mem, mem_mask, ids, start)
         updates, opt_state = optimizer.update(grads, opt_state, lora)
         return optax.apply_updates(lora, updates), opt_state, loss
 

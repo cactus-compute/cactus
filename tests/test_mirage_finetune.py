@@ -56,13 +56,29 @@ def test_lines_encode_refs_as_slot_tokens_after_the_reasoning():
 
     cfg = MirageConfig()
     tokens = Tokens(cfg)
-    ids = tokens.encode("de", "a cat", ["E1 cat *" + chr(DETECTION + 2) + chr(DETECTION + 5), "T *" + chr(REGION + 1)])
+    ids, start = tokens.encode("de", "a cat", ["E1 cat *" + chr(DETECTION + 2) + chr(DETECTION + 5), "T *" + chr(REGION + 1)])
     trace = tokens.sp.encode(THINK_START + "a cat" + THINK_END)
     assert ids[:2] == [cfg.bos, cfg.tag("de")] and ids[2:2 + len(trace)] == trace and ids[-1] == cfg.eos
+    assert start == 2 + len(trace)
     body = ids[2 + len(trace):-1]
     assert cfg.detection_base + 2 in body and body[body.index(cfg.detection_base + 2) + 1] == cfg.detection_base + 5
     assert body[-1] == cfg.region_base + 1
     assert tokens.sp.id_to_piece(body[0]) == "E"
+
+
+def test_borrowed_reasoning_carries_no_loss():
+    from cactus.model.mirage import MirageConfig
+    from cactus.model.mirage_finetune import PROMPT, Tokens, loss_mask
+
+    cfg = MirageConfig()
+    ids, body = Tokens(cfg).encode("en", "a red circle on white", ["E1 red coin @left"])
+    rows = np.zeros((2, len(ids) + 3), np.int32)
+    rows[:, :len(ids)] = ids
+    targets, mask = loss_mask(rows, np.array([PROMPT, body]), cfg.pad)
+    given, borrowed = np.asarray(mask)
+    assert np.array_equal(np.asarray(targets), rows[:, 1:])
+    assert given[PROMPT - 1:len(ids) - 1].all() and not given[:PROMPT - 1].any() and not given[len(ids) - 1:].any()
+    assert not borrowed[:body - 1].any() and borrowed[body - 1:len(ids) - 1].all() and not borrowed[len(ids) - 1:].any()
 
 
 def test_resize_follows_the_engine():
@@ -255,3 +271,29 @@ def test_finetune_trains_builds_and_scores_through_the_engine(published, tmp_pat
     build_main(types.SimpleNamespace(lora=adapter, out=out))
     tuned = open(out, "rb").read()
     assert tuned == open(tmp_path / "adapter.cact", "rb").read() and tuned != open(archive, "rb").read()
+
+
+@pytest.mark.slow
+def test_rows_without_reasoning_borrow_it_and_learn_only_the_lines(tiny_mirage, tmp_path):
+    from functools import partial
+    import jax
+    from PIL import Image
+    from cactus.model.mirage import DEPLOY_BITS, see
+    from cactus.model.mirage_finetune import PROMPT, Tokens, load_base, prepare, stored
+
+    params, cfg = load_base(tiny_mirage[0])
+    image = str(tmp_path / "a.png")
+    Image.new("RGB", (64, 64), (200, 30, 30)).save(image)
+    answer = {"scene": {"color": "red"}, "objects": [], "text": []}
+
+    class Engine:
+        def describe(self, image, language=None):
+            return {"reasoning": "a red circle"}
+
+    items, counts = prepare([(image, dict(answer, reasoning="a red coin"), "en"), (image, answer, "en")],
+                            jax.jit(partial(see, cfg)), stored(params, DEPLOY_BITS), cfg, Tokens(cfg), Engine())
+    tokens = Tokens(cfg)
+    given, borrowed = items
+    assert given["start"] == PROMPT and given["ids"] == tokens.encode("en", "a red coin", given["lines"])[0]
+    assert (borrowed["ids"], borrowed["start"]) == tokens.encode("en", "a red circle", borrowed["lines"])
+    assert borrowed["start"] > PROMPT and counts.tolist() == [0, 0, 1]
