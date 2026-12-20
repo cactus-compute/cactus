@@ -12,7 +12,7 @@ from .mirage import DEPLOY_BITS, LANGUAGES, SCALE, Mirage, letterbox, load_mirag
 
 DEFAULT_BASE = "checkpoints/mirage.safetensors"
 FULL_PRECISION = ("stem/", "dense/", "slot_proj/")
-FP32 = ("dense/out/", "dense/bias", "dense/protos/", "dense/coef/", "reader/out/bias")
+FP32 = ("dense/out/", "dense/bias")
 MATCH = 0.5
 DETECTION, REGION = 0xE400, 0xE600
 REFS = re.compile(f"([{chr(DETECTION)}-{chr(REGION + 0x1FF)}]+)")
@@ -135,13 +135,11 @@ class Tokens:
     def __init__(self, cfg):
         import sentencepiece as spm
         from sentencepiece import sentencepiece_model_pb2
-        from .export import whistle_tokenizer_blob
         from .tokenizer import get_tokenizer
 
         self.cfg, self.sp = cfg, get_tokenizer().sp
         proto = sentencepiece_model_pb2.ModelProto()
         proto.ParseFromString(self.sp.serialized_model_proto())
-        self.blob = whistle_tokenizer_blob(proto, LANGUAGES)
         proto.normalizer_spec.add_dummy_prefix = False
         self.middle = spm.SentencePieceProcessor(model_proto=proto.SerializeToString())
 
@@ -189,7 +187,7 @@ def load_base(path):
         path = fetch.fetch_checkpoint(os.path.basename(path), os.path.dirname(path) or fetch.CHECKPOINT_PREFIX,
                                       generation=fetch.MIRAGE)
     params, cfg = load_mirage(path)
-    if "reader" not in params or "dense" not in params:
+    if "dense" not in params or "slot_proj" not in params:
         raise SystemExit(f"{path} is not a Mirage checkpoint")
     return params, cfg
 
@@ -245,10 +243,25 @@ def score(archive, items):
     return 2 * hit / max(wanted + made, 1)
 
 
-def build(params, cfg, tokens, out):
-    from .export import vision_tensors, write_export
-    return write_export(params, cfg.cactus(), out, bits=DEPLOY_BITS, tokenizer=tokens.blob,
-                        tail=partial(vision_tensors, cfg=cfg))
+def build(params, cfg, lora, scale, out):
+    import shutil
+    from ..agent import fetch
+    from .export import _cross_tensors, _tensors, overwrite_tensors
+    from .quantize import CQ_GROUP_SIZE
+
+    changed = set()
+    for path, adapter in lora.items():
+        delta = np.asarray(adapter["A"]) @ np.asarray(adapter["B"])
+        cross = "cross." if path[-3] == "cross_attn" else ""
+        changed |= {f"layer{i:02d}.{cross}{path[-2]}" for i in range(len(delta)) if delta[i].any()}
+    merged = merge_lora(params, lora, scale)
+    head = _tensors(merged, cfg.cactus(), DEPLOY_BITS, CQ_GROUP_SIZE)
+    manifest = len(head)
+    placed = {**dict(enumerate(head)),
+              **{manifest + 1 + k: t for k, t in enumerate(_cross_tensors(merged, cfg.dec_layers, DEPLOY_BITS, CQ_GROUP_SIZE))}}
+    shutil.copyfile(fetch.fetch_weights(fetch.MIRAGE), out)
+    overwrite_tensors(out, {i: t for i, t in placed.items() if t.name in changed})
+    return len(changed)
 
 
 def finetune_main(args):
@@ -356,7 +369,7 @@ def finetune_main(args):
     })
     print(f"  {'adapter':<9} {out}")
     archive = os.path.splitext(out)[0] + ".cact"
-    build(merge_lora(params, lora, scale), cfg, tokens, archive)
+    build(params, cfg, lora, scale, archive)
     print(f"  {'lines':<9} {score(base.weights, test):.1%} base  {score(archive, test):.1%} tuned  "
           f"F1 of the expected lines on {len(test)} test images, read through the engine")
     print(f"  {'next':<9} cactus.Mirage(weights={archive!r}).describe('photo.png')")
@@ -378,7 +391,7 @@ def build_main(args):
     base = adapter.get("base") or DEFAULT_BASE
     params, cfg = load_base(base if os.path.exists(base) else os.path.join(fetch.CHECKPOINT_PREFIX, os.path.basename(base)))
     lora = {tuple(key.split("/")): {"A": jnp.asarray(v["A"]), "B": jnp.asarray(v["B"])} for key, v in adapter["lora"].items()}
-    info = build(merge_lora(params, lora, adapter["scale"]), cfg, Tokens(cfg), out)
+    changed = build(params, cfg, lora, adapter["scale"], out)
     print(f"  {'merged':<9} {len(lora)} weight groups  {args.lora}")
-    print(f"  {'wrote':<9} {info['path']}  {info['bytes'] / 1e6:.2f} MB  {info['tensors']} tensors")
+    print(f"  {'wrote':<9} {out}  {os.path.getsize(out) / 1e6:.2f} MB  the published archive with {changed} tensors tuned")
     print(f"  {'next':<9} cactus.Mirage(weights={out!r}).describe('photo.png')")

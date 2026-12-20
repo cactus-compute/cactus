@@ -1,6 +1,4 @@
 import math
-import string
-import unicodedata
 from dataclasses import dataclass, fields
 
 import numpy as np
@@ -19,11 +17,6 @@ CUTOFF = 0.3
 SCALE = 1000
 SNAP_STRETCH = 1.08
 PAD_FILL = 128
-CROP_HEIGHT = 48
-CROP_WIDTH = 320
-CHARSET = (string.digits + string.ascii_letters + string.punctuation + " "
-           + "".join(chr(c) for c in range(0xC0, 0x180) if unicodedata.category(chr(c)).startswith("L"))
-           + "€£¥°©®§¶·«»¿¡–—‘’“”…•")
 
 
 @dataclass(frozen=True)
@@ -56,11 +49,8 @@ class MirageConfig:
     max_tokens: int = 1536
     detections: int = 64
     regions: int = 32
-    reads: int = 8
     stride: int = 8
     dense_dim: int = 128
-    reader_dim: int = 384
-    reader_blocks: int = 4
     pad: int = 0
     eos: int = 1
     bos: int = 2
@@ -219,8 +209,7 @@ class Stem(nn.Module):
             x = _norm(dt, f"norm_{i}", _dense(c.stem[i], dt, f"pw_{i}", x))
             x = x * stage_mask(extent, x.shape[1], 1 << (i + 1))[..., None]
             stages[1 << (i + 1)] = x
-        fine, mid, edge = (jax.nn.silu(stages[s]) for s in (c.stride, 2 * c.stride, c.stride // 2))
-        return jax.nn.silu(x), (fine, mid, edge)
+        return jax.nn.silu(x), (jax.nn.silu(stages[c.stride]), jax.nn.silu(stages[2 * c.stride]))
 
 
 class DenseHead(nn.Module):
@@ -230,7 +219,7 @@ class DenseHead(nn.Module):
     @nn.compact
     def __call__(self, enc, stages, extent):
         c, dt, d = self.cfg, self.dtype, self.cfg.dense_dim
-        fine, mid, edge = stages
+        fine, mid = stages
         b, g, f = len(enc), c.grid, fine.shape[1]
 
         def up(t, k):
@@ -254,39 +243,7 @@ class DenseHead(nn.Module):
         outside = jnp.array([-1e4, -1e4] + [0.0] * 8, jnp.float32)
         out = _dense(10, dt, "out", x.astype(jnp.float32), jnp.float32)
         out = jnp.where(stage_mask(extent, f, c.stride)[..., None], out + self.param("bias", lambda *_: prior), outside)
-
-        def branch(prefix, name, y):
-            for i in range(2):
-                y = block(f"{prefix}_norm_{i}", f"{prefix}_dw_{i}", f"{prefix}_pw_{i}", y)
-            y = jax.nn.silu(_norm(dt, f"{prefix}_final_norm", y))
-            return _dense(32, dt, name, y.astype(jnp.float32), jnp.float32)
-
-        x2 = inside(up(x, 2) + _dense(d, dt, "edge", edge))
-        return out[..., :2], out[..., 2:6], out[..., 6:10], x, (branch("proto", "protos", x2), branch("coef", "coef", x))
-
-
-class Reader(nn.Module):
-    cfg: MirageConfig
-    dtype: jnp.dtype = jnp.float32
-
-    @nn.compact
-    def __call__(self, crops):
-        c, dt = self.cfg, self.dtype
-        x = (crops.astype(jnp.float32) / 127.5 - 1.0).astype(dt)
-        x = _norm(dt, "stage_norm_0", _conv(x, self.param("w0", default_init(), (3, 3, 3, 32)), 2))
-        width = 32
-        for i, (channels, stride) in enumerate(((64, (2, 2)), (128, (2, 1)), (c.reader_dim, (2, 1)))):
-            x = _depthwise(jax.nn.silu(x), self.param(f"dw_{i}", default_init(), (3, 3, 1, width)), stride)
-            x = _norm(dt, f"stage_norm_{i + 1}", _dense(channels, dt, f"pw_{i}", x))
-            width = channels
-        x = jax.nn.silu(x).mean(1)
-        for i in range(c.reader_blocks):
-            h = _norm(dt, f"norm_{i}", x)
-            h = _depthwise(h[:, None], self.param(f"mix_{i}", default_init(), (1, 5, 1, c.reader_dim)))[:, 0]
-            value, gate = jnp.split(_dense(2 * c.reader_dim, dt, f"up_{i}", h), 2, -1)
-            x = x + _dense(c.reader_dim, dt, f"down_{i}", value * jax.nn.silu(gate))
-        x = _norm(dt, "final_norm", x).astype(jnp.float32)
-        return nn.Dense(len(CHARSET) + 1, dtype=jnp.float32, kernel_init=default_init(), name="out")(x)
+        return out[..., :2], out[..., 2:6], out[..., 6:10], x
 
 
 class GatedConvMix(nn.Module):
@@ -375,7 +332,6 @@ class Mirage(nn.Module):
         self.slot_proj = nn.Dense(c.dim, dtype=dt, use_bias=False, kernel_init=default_init())
         self.slot_pool = nn.Dense(c.dim, dtype=dt, use_bias=False, kernel_init=jinit.zeros)
         self.slot_norm = ZCRMSNorm(dtype=dt)
-        self.reader = Reader(c, dt)
         self.embedding, self.stack, self.engrams = decoder_modules(c, dt)
         self.pe_gate = self.param("pe_gate", jinit.zeros, (1,))
 
@@ -404,7 +360,7 @@ class Mirage(nn.Module):
         enc = enc + sum(norm(level[:, :cells]) * self.level_gates[i].astype(enc.dtype)
                         for i, (norm, level) in enumerate(zip(self.level_norms, levels[:-1])))
         enc = enc * held[:, :cells]
-        heat, size, offset, feat, _ = self.dense(enc, stages, extent)
+        heat, size, offset, feat = self.dense(enc, stages, extent)
         return enc, valid, heat, size, offset, feat
 
     def slots(self, feat, boxes, count, base, enc, valid):
@@ -432,7 +388,7 @@ class Mirage(nn.Module):
         none = jnp.zeros((len(pixels),), jnp.int32)
         extra = [self.slots(feat, jnp.zeros((len(pixels), n, 4), jnp.int32), none, base, enc, valid)
                  for n, base in ((c.detections, c.detection_base), (c.regions, c.region_base))]
-        return self.logits(tokens, *self.memory(enc, valid, extra)), self.reader(jnp.zeros((1, CROP_HEIGHT, CROP_WIDTH, 3), jnp.uint8))
+        return self.logits(tokens, *self.memory(enc, valid, extra))
 
 
 def peaks(heat, size, offset, k, extent, canvas):

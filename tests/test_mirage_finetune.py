@@ -1,16 +1,12 @@
 import json
-import struct
 import types
 
 import numpy as np
 import pytest
 
-from conftest import requires_engine
-
 TINY = dict(dim=64, kv_heads=2, qk_dim=16, v_dim=16, dec_layers=2, lanes=2, sites=(1,), slots=64, hashes=1, canvas=64,
             stem=(8, 16, 32, 64), body_layers=1, hconv_kernel=5, attn_layers=1, attn_heads=2, attn_kv_heads=1,
-            attn_qk_dim=8, attn_v_dim=16, registers=2, max_tokens=64, detections=8, regions=4, reads=2, dense_dim=16,
-            reader_dim=32, reader_blocks=1)
+            attn_qk_dim=8, attn_v_dim=16, registers=2, max_tokens=64, detections=8, regions=4, dense_dim=16)
 CAT, DOG, CAT2, SIGN, LABEL = [100, 100, 300, 300], [500, 100, 700, 300], [100, 600, 300, 800], [400, 600, 600, 700], [0, 900, 200, 990]
 
 
@@ -66,7 +62,7 @@ def test_lines_encode_refs_as_slot_tokens_after_the_reasoning():
     body = ids[2 + len(trace):-1]
     assert cfg.detection_base + 2 in body and body[body.index(cfg.detection_base + 2) + 1] == cfg.detection_base + 5
     assert body[-1] == cfg.region_base + 1
-    assert tokens.sp.id_to_piece(body[0]) == "E" and tokens.blob[:4] == struct.pack("<I", 8192 + 11)
+    assert tokens.sp.id_to_piece(body[0]) == "E"
 
 
 def test_resize_follows_the_engine():
@@ -155,54 +151,76 @@ def tiny_mirage(tmp_path_factory):
     import jax
     import jax.numpy as jnp
     from cactus.model.checkpoints import write_checkpoint
-    from cactus.model.mirage import Mirage, MirageConfig
+    from cactus.model.export import _cross_tensors, _fp32, write_export
+    from cactus.model.mirage import DEPLOY_BITS, Mirage, MirageConfig
 
     cfg = MirageConfig(**TINY, flash=False)
     params = jax.tree.map(np.asarray, Mirage(cfg).init(
         jax.random.PRNGKey(0), jnp.zeros((1, 64, 64, 3), jnp.uint8), jnp.full((1, 2), 64, jnp.int32),
         jnp.zeros((1, 4), jnp.int32))["params"])
-    path = tmp_path_factory.mktemp("mirage") / "tiny.safetensors"
-    write_checkpoint(str(path), {"params": params, "config": cfg.__dict__})
-    return str(path)
+    folder = tmp_path_factory.mktemp("mirage")
+    write_checkpoint(str(folder / "tiny.safetensors"), {"params": params, "config": cfg.__dict__})
+    write_export(params, cfg.cactus(), str(folder / "mirage.cact"), bits=DEPLOY_BITS, tail=lambda p, bits, group: [
+        _fp32("vision.manifest", np.zeros(36)), *_cross_tensors(p, cfg.dec_layers, bits, group)])
+    return str(folder / "tiny.safetensors"), str(folder / "mirage.cact")
 
 
-def _bits(path):
-    from cactus.model.export import _HDR_FMT, _REC_FMT, REC_SIZE
-    raw = open(path, "rb").read()
-    count, codebook = struct.unpack_from(_HDR_FMT, raw)[1:3]
-    start = struct.calcsize(_HDR_FMT) + codebook * 4
-    return [struct.unpack_from(_REC_FMT, raw, start + i * REC_SIZE)[-1] for i in range(count)]
+@pytest.fixture
+def published(tiny_mirage, monkeypatch):
+    from cactus.agent import fetch
+    monkeypatch.setattr(fetch, "fetch_weights", lambda generation=3, dest_dir=None, force=False: tiny_mirage[1])
+    return tiny_mirage
 
 
-@pytest.mark.slow
-def test_the_archive_stores_what_training_sees(tiny_mirage, tmp_path):
-    from cactus.model.export import read_export
-    from cactus.model.mirage import DEPLOY_BITS, LANGUAGES
-    from cactus.model.mirage_finetune import Tokens, build, load_base, stored
-
-    params, cfg = load_base(tiny_mirage)
-    out = str(tmp_path / "tiny.cact")
-    build(params, cfg, Tokens(cfg), out)
-    header, tensors = read_export(out)
-    assert header["vocab_size"] == cfg.vocab == 8192 + len(LANGUAGES) + 12 and header["num_layers"] == 2
-    manifest = next(t for t in tensors if getattr(t, "shape", None) == (36,))
-    assert manifest[0] == 4721 and manifest[1] == 8192 and list(manifest[-5:]) == [1] * 5
-    seen = stored(params, DEPLOY_BITS)
-    assert np.allclose(tensors[0], seen["embedding"]["embedding"], atol=1e-6)
-    assert np.allclose(tensors[2], seen["stack"]["layers"]["block"]["self_attn"]["q_proj"]["kernel"][0].T, atol=1e-6)
-    assert np.array_equal(tensors[1], seen["stack"]["layers"]["block"]["ZCRMSNorm_0"]["scale"][0])
-    bits = _bits(out)
-    assert bits[0] == 4 and bits[2] == 2 and 4 in bits[3:] and set(bits) <= {0, 2, 4}
-    assert seen["dense"]["out"]["kernel"].dtype == np.float32 and np.array_equal(seen["dense"]["out"]["kernel"], params["dense"]["out"]["kernel"])
+def _lora(params, layer, rank=2, value=0.05):
+    import jax
+    from cactus.model.finetune import init_lora, lora_target_paths
+    lora = init_lora(params, lora_target_paths(params), rank, jax.random.PRNGKey(0))
+    path = ("stack", "layers", "block", "cross_attn", "v_proj", "kernel")
+    if layer is not None:
+        lora[path]["B"] = lora[path]["B"].at[layer].set(value)
+    return lora
 
 
 @pytest.mark.slow
-def test_finetune_trains_builds_and_scores_through_the_engine(tiny_mirage, tmp_path, monkeypatch, capsys):
+def test_build_rewrites_only_the_tuned_tensors_of_the_published_archive(published, tmp_path, monkeypatch):
+    from cactus.agent import fetch
+    from cactus.model.export import _cross_tensors, _fp32, read_export, write_export
+    from cactus.model.finetune import merge_lora
+    from cactus.model.mirage import DEPLOY_BITS
+    from cactus.model.mirage_finetune import build, load_base, stored
+
+    checkpoint, archive = published
+    params, cfg = load_base(checkpoint)
+    out = str(tmp_path / "zero.cact")
+    assert build(params, cfg, _lora(params, None), 2.0, out) == 0
+    assert open(out, "rb").read() == open(archive, "rb").read()
+
+    lora = _lora(params, 1)
+    assert build(params, cfg, lora, 2.0, out) == 1
+    (_, before), (_, after) = read_export(archive), read_export(out)
+    changed = [i for i, (a, b) in enumerate(zip(before, after)) if not np.array_equal(a, b)]
+    assert len(changed) == 1 and len(before) == len(after)
+    seen = stored(merge_lora(params, lora, 2.0), DEPLOY_BITS)
+    assert np.allclose(after[changed[0]], np.asarray(seen["stack"]["layers"]["block"]["cross_attn"]["v_proj"]["kernel"][1]).T,
+                       atol=1e-6)
+
+    wider = str(tmp_path / "w4.cact")
+    write_export(params, cfg.cactus(), wider, bits=4, tail=lambda p, bits, group: [
+        _fp32("vision.manifest", np.zeros(36)), *_cross_tensors(p, cfg.dec_layers, bits, group)])
+    monkeypatch.setattr(fetch, "fetch_weights", lambda generation=3, dest_dir=None, force=False: wider)
+    with pytest.raises(ValueError, match="its replacement layer01.cross.v_proj"):
+        build(params, cfg, lora, 2.0, out)
+
+
+@pytest.mark.slow
+def test_finetune_trains_builds_and_scores_through_the_engine(published, tmp_path, monkeypatch, capsys):
     from PIL import Image
-    from cactus.agent import fetch, mirage as agent
+    from cactus.agent import mirage as agent
     from cactus.model.checkpoints import read_adapter
     from cactus.model.mirage_finetune import build_main, finetune_main
 
+    checkpoint, archive = published
     answer = {"scene": {"style": "flat"}, "objects": [], "regions": [{"id": 1, "name": "square", "count": 1}],
               "text": [{"string": "hi"}], "relations": [], "events": [], "reasoning": None}
     calls = []
@@ -216,7 +234,6 @@ def test_finetune_trains_builds_and_scores_through_the_engine(tiny_mirage, tmp_p
             return dict(answer, reasoning="a grey square")
 
     monkeypatch.setattr(agent, "Mirage", Engine)
-    monkeypatch.setattr(fetch, "fetch_weights", lambda generation=3, dest_dir=None, force=False: "published.cact")
     files = {}
     for name, count in (("train", 4), ("validation", 2), ("test", 2)):
         rows = []
@@ -226,27 +243,15 @@ def test_finetune_trains_builds_and_scores_through_the_engine(tiny_mirage, tmp_p
         files[name] = str(tmp_path / f"{name}.jsonl")
         (tmp_path / f"{name}.jsonl").write_text("\n".join(rows) + "\n", encoding="utf-8")
     adapter = str(tmp_path / "adapter.safetensors")
-    finetune_main(types.SimpleNamespace(**files, checkpoint=tiny_mirage, epochs=2, batch_size=2, lr=1e-3, lora_rank=4,
+    finetune_main(types.SimpleNamespace(**files, checkpoint=checkpoint, epochs=2, batch_size=2, lr=1e-3, lora_rank=4,
                                         lora_alpha=8.0, seed=0, checkpoint_dir=str(tmp_path), out=adapter))
     printed = capsys.readouterr().out
     assert "4 train, 2 validation, 2 test images" in printed and "Mirage's own for 8 rows" in printed
     assert "epoch     2/2" in printed and "100.0% base  100.0% tuned" in printed
-    assert calls.count(("published.cact", "fr")) == 10 and calls.count((str(tmp_path / "adapter.cact"), "fr")) == 2
+    assert calls.count((archive, "fr")) == 10 and calls.count((str(tmp_path / "adapter.cact"), "fr")) == 2
     saved = read_adapter(adapter)
-    assert saved["model"] == "mirage" and saved["base"] == tiny_mirage and len(saved["lora"]) == 10
+    assert saved["model"] == "mirage" and saved["base"] == checkpoint and len(saved["lora"]) == 10
     out = str(tmp_path / "rebuilt.cact")
     build_main(types.SimpleNamespace(lora=adapter, out=out))
-    assert open(out, "rb").read() == open(tmp_path / "adapter.cact", "rb").read()
-
-
-@requires_engine
-@pytest.mark.slow
-def test_the_engine_loads_an_exported_archive(tiny_mirage, tmp_path):
-    from cactus.agent.mirage import Mirage as Engine
-    from cactus.model.mirage_finetune import Tokens, build, load_base
-
-    params, cfg = load_base(tiny_mirage)
-    out = str(tmp_path / "tiny.cact")
-    build(params, cfg, Tokens(cfg), out)
-    result = Engine(weights=out).describe(np.zeros((48, 80, 3), np.uint8), max_tokens=4)
-    assert set(result) >= {"scene", "objects", "regions", "text", "relations", "events", "reasoning"}
+    tuned = open(out, "rb").read()
+    assert tuned == open(tmp_path / "adapter.cact", "rb").read() and tuned != open(archive, "rb").read()
