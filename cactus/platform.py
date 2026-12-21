@@ -105,8 +105,8 @@ class Platform:
                     time.sleep(max(retry_after, 1))
                     continue
                 raise PlatformError(code, message, error.code, param, link, retry_after) from None
-            except urllib.error.URLError as error:
-                raise PlatformError("network_error", str(error.reason)) from None
+            except (urllib.error.URLError, http.client.HTTPException, ConnectionError, socket.timeout) as error:
+                raise PlatformError("network_error", str(getattr(error, "reason", None) or repr(error))) from None
         raise PlatformError("rate_limited", "the API kept answering 429", 429)
 
     def _call(self, method, path, body=None, params=None):
