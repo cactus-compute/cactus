@@ -42,9 +42,10 @@ def stored(params, bits):
 
 
 def read_image(path, cfg):
-    from PIL import Image, ImageOps
+    from PIL import Image
+    from ..agent.mirage import upright_rgb
     with Image.open(path) as opened:
-        return letterbox(np.asarray(ImageOps.exif_transpose(opened).convert("RGB")), cfg)
+        return letterbox(np.asarray(upright_rgb(opened)), cfg)
 
 
 def source_boxes(boxes, count, extent, cfg):

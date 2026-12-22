@@ -13,6 +13,15 @@ from .audio import _options
 _loaded = None
 
 
+def upright_rgb(image):
+    from PIL import Image, ImageOps
+    oriented = ImageOps.exif_transpose(image)
+    if "A" not in oriented.getbands() and "transparency" not in oriented.info:
+        return oriented.convert("RGB")
+    rgba = oriented.convert("RGBA")
+    return Image.alpha_composite(Image.new("RGBA", rgba.size, "white"), rgba).convert("RGB")
+
+
 def _image(image, width=None, height=None):
     if width is not None or height is not None:
         if not isinstance(width, int) or not isinstance(height, int) or width <= 0 or height <= 0:
@@ -31,15 +40,15 @@ def _image(image, width=None, height=None):
             raise ValueError("image dimensions must be positive")
         return image.tobytes(), int(width), int(height)
     try:
-        from PIL import Image, ImageOps
+        from PIL import Image
     except ImportError as exc:
         raise ImportError('image files require Pillow: pip install -U cactus-compute') from exc
     if isinstance(image, Image.Image):
-        rgb = ImageOps.exif_transpose(image).convert("RGB")
+        rgb = upright_rgb(image)
     else:
         source = io.BytesIO(image) if isinstance(image, (bytes, bytearray, memoryview)) else os.fspath(image)
         with Image.open(source) as opened:
-            rgb = ImageOps.exif_transpose(opened).convert("RGB")
+            rgb = upright_rgb(opened)
     return rgb.tobytes(), rgb.width, rgb.height
 
 
@@ -47,9 +56,10 @@ class Mirage:
     """Describe images or fill constrained forms using the shared Cactus engine.
 
     Images can be paths, encoded image bytes, Pillow images, uint8 RGB arrays,
-    or packed RGB bytes with explicit width and height. Options are the keys
-    accepted by cactus_describe, including sections, fields, conf, mask_format,
-    and form. Calls are serialized with Needle and Whistle.
+    or packed RGB bytes with explicit width and height. Transparent images are
+    composited onto white. Options are the keys accepted by cactus_describe,
+    including sections, fields, conf, mask_format, and form. Calls are
+    serialized with Needle and Whistle.
     """
 
     def __init__(self, weights=None, buffer_size=16 * 1024 * 1024):

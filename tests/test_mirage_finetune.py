@@ -103,6 +103,17 @@ def test_letterbox_snaps_to_the_patch_and_pads_grey():
     assert letterbox(np.zeros((500, 520, 3), np.uint8), MirageConfig())[1].tolist() == [512, 512]
 
 
+def test_fine_tuning_reads_a_transparent_image_on_white(tmp_path):
+    from PIL import Image
+    from cactus.model.mirage import MirageConfig
+    from cactus.model.mirage_finetune import read_image
+
+    path = tmp_path / "clear.png"
+    Image.new("RGBA", (64, 48)).save(path)
+    pixels, extent = read_image(path, MirageConfig())
+    assert (pixels[:extent[0], :extent[1]] == 255).all()
+
+
 def test_the_deploy_scheme_puts_embedding_and_mhc_at_4_bits():
     from cactus.model.mirage import DEPLOY_BITS
     from cactus.model.quantize import scheme_bits

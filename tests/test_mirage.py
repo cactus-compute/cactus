@@ -77,6 +77,33 @@ def test_conflicting_options_and_nonfinite_numbers_are_rejected(model):
     assert not engine.calls
 
 
+def test_transparent_ink_keeps_its_contrast_for_ocr(model, tmp_path):
+    from PIL import Image
+
+    vision, engine = model
+    image = Image.new("RGBA", (3, 1))
+    image.putdata([(0, 0, 0, 0), (0, 0, 0, 128), (0, 0, 0, 255)])
+    path = tmp_path / "ink.png"
+    image.save(path)
+    for source in (image, path, path.read_bytes()):
+        vision.describe(source)
+        assert engine.calls[-1][:3] == (bytes([255] * 3 + [127] * 3 + [0] * 3), 3, 1)
+    assert image.mode == "RGBA" and image.getpixel((0, 0)) == (0, 0, 0, 0)
+
+
+def test_palette_transparency_does_not_expose_the_background_color(model, tmp_path):
+    from PIL import Image
+
+    vision, engine = model
+    image = Image.new("P", (2, 1))
+    image.putpalette([200, 30, 40, 10, 20, 30])
+    image.putdata([0, 1])
+    path = tmp_path / "indexed.png"
+    image.save(path, transparency=0)
+    vision.describe(path)
+    assert engine.calls[-1][:3] == (bytes([255, 255, 255, 10, 20, 30]), 2, 1)
+
+
 def test_native_errors_are_reported_without_parsing_stale_output(model, monkeypatch):
     vision, engine = model
     vision.describe(b"123", width=1, height=1)
