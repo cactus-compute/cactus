@@ -16,6 +16,7 @@ KEYS_URL = "https://cactuscompute.com/dashboard/api-keys"
 JOBS_URL = "https://cactuscompute.com/dashboard/jobs"
 BASE_MODEL = "cactus-3"
 TERMINAL = ("succeeded", "failed", "cancelled")
+NETWORK_ERRORS = (urllib.error.URLError, http.client.HTTPException, ConnectionError, socket.timeout)
 
 
 class PlatformError(RuntimeError):
@@ -105,8 +106,8 @@ class Platform:
                     time.sleep(max(retry_after, 1))
                     continue
                 raise PlatformError(code, message, error.code, param, link, retry_after) from None
-            except urllib.error.URLError as error:
-                raise PlatformError("network_error", str(error.reason)) from None
+            except NETWORK_ERRORS as error:
+                raise PlatformError("network_error", str(getattr(error, "reason", error))) from None
         raise PlatformError("rate_limited", "the API kept answering 429", 429)
 
     def _call(self, method, path, body=None, params=None):
@@ -145,7 +146,7 @@ class Platform:
         except urllib.error.HTTPError as error:
             raise PlatformError(f"http_{error.code}", f"downloading {name} failed with HTTP {error.code}",
                                 error.code) from None
-        except (urllib.error.URLError, http.client.HTTPException, ConnectionError, socket.timeout) as error:
+        except NETWORK_ERRORS as error:
             raise PlatformError("network_error", f"downloading {name} failed: "
                                 f"{getattr(error, 'reason', None) or error!r}") from None
         finally:

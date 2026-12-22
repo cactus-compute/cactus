@@ -1,5 +1,6 @@
 from cactus.agent import text
 import json
+import socket
 import threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
@@ -175,6 +176,37 @@ def test_errors_carry_code_param_and_url(server, tmp_path):
 
     state["rate_limit_once"] = True
     assert client.billing()["plan"] == "standard"
+
+
+@pytest.mark.parametrize("reply", [
+    b"",
+    b"HTTP/1.1 200 OK\r\nContent-Length: 50\r\n\r\n{",
+    None,
+], ids=["dropped", "cut", "stalled"])
+def test_a_lost_connection_is_a_platform_error(reply):
+    from cactus.platform import Platform, PlatformError
+
+    done = threading.Event()
+    with socket.create_server(("127.0.0.1", 0)) as listener:
+        def answer():
+            connection, _ = listener.accept()
+            with connection:
+                connection.recv(65536)
+                if reply is None:
+                    done.wait(10)
+                else:
+                    connection.sendall(reply)
+
+        thread = threading.Thread(target=answer, daemon=True)
+        thread.start()
+        base = f"http://127.0.0.1:{listener.getsockname()[1]}/v1"
+        try:
+            with pytest.raises(PlatformError) as caught:
+                Platform(api_key="needle_ft_test", base_url=base, timeout=0.5).billing()
+        finally:
+            done.set()
+            thread.join()
+    assert caught.value.code == "network_error"
 
 
 def test_a_failed_download_keeps_the_file_it_would_replace(server, tmp_path):
