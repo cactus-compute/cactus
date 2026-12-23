@@ -1,0 +1,27 @@
+{
+  "name": "cactus",
+  "description": "Agent skills marketplace for Cactus (Needle agents, Whistle voice, Mirage vision, and fine-tuning)",
+  "owner": {
+    "name": "Cactus Compute",
+    "url": "https://github.com/cactus-compute"
+  },
+  "plugins": [
+    {
+      "name": "cactus",
+      "source": "./",
+      "description": "Skills for the Cactus Python SDK and CLI: Needle agents, Whistle transcription, Mirage vision, and fine-tuning/export.",
+      "category": "development",
+      "keywords": [
+        "cactus",
+        "on-device",
+        "agents",
+        "voice",
+        "vision",
+        "fine-tuning",
+        "needle",
+        "whistle",
+        "mirage"
+      ]
+    }
+  ]
+}

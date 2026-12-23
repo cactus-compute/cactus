@@ -94,6 +94,15 @@ Migrating from `cactus-needle`? Use `import cactus` and the `cactus` command. Ne
 
 Anonymous Python usage counts can be disabled with `CACTUS_TELEMETRY=0`.
 
+## Agent skills
+
+Claude Code and Codex can install a `cactus` skill that points them at `llms.txt`.
+
+```bash
+claude plugin marketplace add cactus-compute/cactus && claude plugin install cactus@cactus
+codex plugin marketplace add cactus-compute/cactus && codex plugin add cactus@cactus
+```
+
 ## License
 
 [Apache 2.0](LICENSE), including the prebuilt runtime binaries.
