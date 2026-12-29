@@ -98,6 +98,23 @@ def test_generate_dataset_dedups_and_terminates(monkeypatch):
     assert len(rows) == 1
 
 
+def test_generate_dataset_retries_a_failed_batch_for_small_targets(monkeypatch):
+    from cactus.model import generate
+
+    monkeypatch.setenv("OPENROUTER_API_KEY", "test-key")
+    unique, calls = _unique_generator(), []
+
+    def flaky(tools, n=1, **k):
+        calls.append(n)
+        if len(calls) == 1:
+            raise RuntimeError("HTTP Error 502: Bad Gateway")
+        return unique(tools, n)
+
+    monkeypatch.setattr(generate, "generate_examples", flaky)
+    rows = generate.generate_dataset([{"name": "f"}], 10, batch_size=25, workers=1)
+    assert len(rows) == 10
+
+
 def test_augment_jsonl_appends_generated(monkeypatch, tmp_path):
     from cactus.model import generate
 

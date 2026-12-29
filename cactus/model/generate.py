@@ -84,7 +84,8 @@ def generate_dataset(tools, num_samples, model=DEFAULT_MODEL, batch_size=25,
         raise RuntimeError("set OPENROUTER_API_KEY to generate data")
 
     target = int(num_samples * 1.3)
-    max_submissions = max(1, target // batch_size * 3)
+    batches = max(1, -(-target // batch_size))
+    max_submissions = 3 * batches
     seen, rows, failed, submitted = set(), [], 0, 0
     pool = ThreadPoolExecutor(max_workers=workers)
     pending = set()
@@ -95,7 +96,7 @@ def generate_dataset(tools, num_samples, model=DEFAULT_MODEL, batch_size=25,
                                 model=model, api_key=api_key))
         submitted += 1
 
-    for _ in range(min(workers, max(1, -(-target // batch_size)))):
+    for _ in range(min(workers, batches)):
         _submit()
 
     try:
