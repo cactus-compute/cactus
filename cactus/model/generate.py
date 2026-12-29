@@ -129,6 +129,7 @@ def _collect_tools(examples):
     seen, tools = set(), []
     for example in examples:
         for tool in example.get("tools", []):
+            tool = tool.get("function", tool)
             name = tool.get("name")
             if name and name not in seen:
                 seen.add(name)

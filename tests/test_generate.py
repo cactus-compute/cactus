@@ -24,6 +24,16 @@ def test_collect_tools_dedups_by_name():
     assert [t["name"] for t in _collect_tools(examples)] == ["a", "b", "c"]
 
 
+def test_collect_tools_reads_openai_form():
+    from cactus.model.generate import _collect_tools
+
+    lights = {"name": "set_lights", "parameters": {"type": "object"}}
+    weather = {"name": "get_weather", "parameters": {"type": "object"}}
+    examples = [{"messages": [], "tools": [{"type": "function", "function": lights}]},
+                {"query": "q", "tools": [weather], "answers": []}]
+    assert _collect_tools(examples) == [lights, weather]
+
+
 def test_generate_examples_attaches_tools(monkeypatch):
     from cactus.model import generate
 
