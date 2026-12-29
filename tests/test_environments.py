@@ -178,6 +178,24 @@ def test_min_confidence_keeps_a_call_at_the_threshold(stub):
     assert _harness.run_tests(module, 0.9, verbose=False) is True
 
 
+@pytest.mark.parametrize("text,sender,passes", [
+    ("See you Thursday", "Dr. Patel", True),
+    ("see you thursday", "Dr. Patel", False),
+    ("See you Thursday", "dr. patel", True),
+])
+def test_verbatim_reply_is_not_scored_like_a_sender_enum(monkeypatch, text, sender, passes):
+    from cactus.environments import wearable
+
+    case = next(c for c in wearable.TEST_CASES
+                if c["query"] == "reply to Dr. Patel with See you Thursday")
+    module = types.SimpleNamespace(TOOLS=wearable.TOOLS, TEST_CASES=[case])
+    call = {"name": "reply_to_notification",
+            "arguments": {"notification_match": sender, "text": text}}
+    agent = types.SimpleNamespace(reset=lambda: None, complete=lambda query: {"function_calls": [call]})
+    monkeypatch.setattr(_harness, "agent_for", lambda module: agent)
+    assert _harness.run_tests(module, verbose=False) is passes
+
+
 def test_aggregate_reports_failure_when_any_environment_fails(monkeypatch):
     class _Module:
         def __init__(self, ok):
