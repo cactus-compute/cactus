@@ -311,7 +311,8 @@ def test_agent_extract_carries_its_own_system_facts(engine, monkeypatch):
 
     seen = {}
 
-    def spy(text, schema, system=None, max_new_tokens=512, weights=None, strict=True, generation=None):
+    def spy(text, schema, system=None, max_new_tokens=512, weights=None, strict=True, generation=None,
+            auto_date=True):
         seen.update(text=text, system=system, weights=weights, strict=strict, generation=generation)
         return None
 
@@ -354,7 +355,8 @@ def test_agent_extract_still_carries_weights_strict_and_generation(engine, tuned
     seen = {}
     monkeypatch.setattr(
         text, "extract",
-        lambda text, schema, system=None, max_new_tokens=512, weights=None, strict=True, generation=None:
+        lambda text, schema, system=None, max_new_tokens=512, weights=None, strict=True, generation=None,
+        auto_date=True:
             seen.update(system=system, weights=weights, strict=strict, generation=generation))
     with warnings.catch_warnings():
         warnings.simplefilter("ignore")
