@@ -198,27 +198,40 @@ def merge_lora(params, lora, scale):
 
 
 def _calls_of(text):
-    """The tool calls in a rendered completion, or None when there is no call block."""
+    """Return [] for no call, or None for a malformed prediction."""
     if TOOL_CALL_START not in text:
         return []
-    body = text.split(TOOL_CALL_START, 1)[1].split(TOOL_CALL_END)[0]
+    body, end, trailing = text.split(TOOL_CALL_START, 1)[1].partition(TOOL_CALL_END)
+    if not end or TOOL_CALL_START in trailing:
+        return None
     try:
         calls = json.loads(body)
     except json.JSONDecodeError:
         return None
     if not isinstance(calls, list):
         return None
-    return [(str(c.get("name")), _value(c.get("arguments") or {})) for c in calls if isinstance(c, dict)]
+    # Dropping even one invalid entry can turn a failed prediction into
+    # an exact match, including the empty list for a refusal.
+    result = []
+    for call in calls:
+        if not isinstance(call, dict):
+            return None
+        name = call.get("name")
+        arguments = call.get("arguments", {})
+        if not isinstance(name, str) or not name or not isinstance(arguments, dict):
+            return None
+        result.append((name, _value(arguments)))
+    return result
 
 
 def _value(value):
     if isinstance(value, bool) or value is None or isinstance(value, str):
         return value
     if isinstance(value, (int, float)):
-        return ("number", float(value))
+        return ("number", value)
     if isinstance(value, list):
-        return tuple(_value(item) for item in value)
-    return tuple(sorted((key, _value(item)) for key, item in value.items()))
+        return ("array", tuple(_value(item) for item in value))
+    return ("object", tuple(sorted((key, _value(item)) for key, item in value.items())))
 
 
 def _score_quantised(model, params, lora, scale, tokenizer, held):
@@ -237,7 +250,8 @@ def _score_quantised(model, params, lora, scale, tokenizer, held):
         (head, turn), target, _ = render_example(example)
         text = generate(model, merged, tokenizer, (head, turn + THINK_START + "\n"), max_new_tokens=96,
                         temperature=0.0, stream=False)
-        correct += _calls_of(text) == _calls_of(target)
+        predicted = _calls_of(text)
+        correct += predicted is not None and predicted == _calls_of(target)
     return correct, len(held)
 
 
