@@ -194,6 +194,22 @@ def test_held_out_calls_compare_by_value():
     one = block([{"name": "f", "arguments": {"level": 10, "on": True, "tags": ["a"]}}])
     assert _calls_of(one) == _calls_of(block([{"name": "f", "arguments": {"tags": ["a"], "on": True, "level": 10.0}}]))
     assert _calls_of(one) != _calls_of(block([{"name": "f", "arguments": {"level": 10, "on": 1, "tags": ["a"]}}]))
+    assert _calls_of(block([{"name": "f"}])) == _calls_of(block([{"name": "f", "arguments": {}}]))
+    assert _calls_of(block([{"name": "f", "arguments": {"data": []}}])) != _calls_of(
+        block([{"name": "f", "arguments": {"data": {}}}]))
+    assert _calls_of(block([{"name": "f", "arguments": {"n": 2**53}}])) != _calls_of(
+        block([{"name": "f", "arguments": {"n": 2**53 + 1}}]))
+
+
+@pytest.mark.parametrize("bad", [None, "stop", {}, {"name": 1}, {"name": ""},
+                                 {"name": "stop", "arguments": None}, {"name": "stop", "arguments": []}])
+def test_a_malformed_held_out_call_fails_the_whole_prediction(bad):
+    from cactus.model.finetune import _calls_of
+    from cactus.model.tokenizer import TOOL_CALL_START, TOOL_CALL_END
+
+    stop = {"name": "stop", "arguments": {}}
+    assert _calls_of(TOOL_CALL_START + json.dumps([bad]) + TOOL_CALL_END) is None
+    assert _calls_of(TOOL_CALL_START + json.dumps([stop, bad]) + TOOL_CALL_END) is None
 
 
 def test_held_out_calls_are_decoded_from_inside_the_reasoning_block(monkeypatch):

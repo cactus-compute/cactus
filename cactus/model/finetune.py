@@ -198,7 +198,7 @@ def merge_lora(params, lora, scale):
 
 
 def _calls_of(text):
-    """The tool calls in a rendered completion, or None when there is no call block."""
+    """The tool calls in a rendered completion, [] when it has no call block, or None when the block is malformed."""
     if TOOL_CALL_START not in text:
         return []
     body = text.split(TOOL_CALL_START, 1)[1].split(TOOL_CALL_END)[0]
@@ -206,19 +206,24 @@ def _calls_of(text):
         calls = json.loads(body)
     except json.JSONDecodeError:
         return None
-    if not isinstance(calls, list):
+    if not isinstance(calls, list) or not all(_is_call(call) for call in calls):
         return None
-    return [(str(c.get("name")), _value(c.get("arguments") or {})) for c in calls if isinstance(c, dict)]
+    return [(call["name"], _value(call.get("arguments", {}))) for call in calls]
+
+
+def _is_call(call):
+    return (isinstance(call, dict) and isinstance(call.get("name"), str) and call["name"] != ""
+            and isinstance(call.get("arguments", {}), dict))
 
 
 def _value(value):
     if isinstance(value, bool) or value is None or isinstance(value, str):
         return value
     if isinstance(value, (int, float)):
-        return ("number", float(value))
+        return ("number", value)
     if isinstance(value, list):
-        return tuple(_value(item) for item in value)
-    return tuple(sorted((key, _value(item)) for key, item in value.items()))
+        return ("array", tuple(_value(item) for item in value))
+    return ("object", tuple(sorted((key, _value(item)) for key, item in value.items())))
 
 
 def _score_quantised(model, params, lora, scale, tokenizer, held):
