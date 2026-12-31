@@ -95,7 +95,7 @@ def _finetune_worker(tools_json, api_key, samples, engine):
                                          out=out, upload=False, bits=None))
         engine.load_weights(out)
         _FT.update(running=False, step="done", checkpoint=os.path.basename(out))
-    except Exception as exc:
+    except (Exception, SystemExit) as exc:
         _FT.update(running=False, step="failed", error=str(exc))
         _FT["log"].append(str(exc))
 
