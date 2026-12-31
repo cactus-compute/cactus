@@ -72,6 +72,17 @@ def test_extract_returns_the_record_and_reuses_its_agent(stub):
     assert [c if c == "reset" else c[0] for c in stub.calls if c == "reset" or c[0] == "init"] == ["init", "reset", "reset"]
 
 
+def test_agent_extract_keeps_auto_date_off(stub):
+    import cactus
+
+    stub.envelopes = [_call("Invoice", {"vendor": "Acme", "due_date": "2024-12-31"})]
+    for auto_date in (True, False):
+        agent = cactus.Needle(tools="[]", system="currency: INR", auto_date=auto_date)
+        agent.extract("Invoice from Acme due 12/31/24", Invoice)
+
+    assert [c[1] for c in stub.calls if c != "reset" and c[0] == "init"][-1] == "currency: INR"
+
+
 def test_extract_refuses_a_string_the_input_never_states_unless_strict_is_off(stub):
     import cactus
 

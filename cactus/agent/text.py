@@ -327,7 +327,7 @@ class Cactus:
                 strict: bool = True) -> object:
         return extract(text, schema, system=self._system_given or None,
                        max_new_tokens=max_new_tokens, weights=self._weights,
-                       strict=strict, generation=self._generation)
+                       strict=strict, generation=self._generation, auto_date=self._auto_date)
 
     @synchronized
     def reset(self):
@@ -368,7 +368,7 @@ _shared = {}
 @synchronized
 def extract(text: str, schema: type | dict, system: str | None = None,
             max_new_tokens: int = 512, weights: str | None = None,
-            strict: bool = True, generation: int | None = None) -> object:
+            strict: bool = True, generation: int | None = None, auto_date: bool = True) -> object:
     """One-shot structured extraction using the matching native engine.
 
     With ``strict=True`` (the default), a string value the input never states
@@ -379,13 +379,13 @@ def extract(text: str, schema: type | dict, system: str | None = None,
     _track("extract", {"n_tools": 1, "tuned": bool(selected),
                        "generation": generation})
     schema_id = json.dumps(schema, sort_keys=True) if isinstance(schema, dict) else schema
-    key = (schema_id, system or "", selected, generation)
+    key = (schema_id, system or "", selected, generation, auto_date)
     if key not in _shared:
         for previous in _shared.values():
             previous.close()
         _shared.clear()
         _shared[key] = Cactus(tools=[schema], system=system, weights=selected, generation=generation,
-                              stateless=True)
+                              stateless=True, auto_date=auto_date)
     agent = _shared[key]
     response = agent._complete(text, max_new_tokens)
     calls = response.get("function_calls") or response.get("suppressed_calls") or []
