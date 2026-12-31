@@ -141,3 +141,36 @@ def test_load_weights_closes_the_previous_agent_and_keeps_it_on_failure(agents, 
     assert engine.agent is agents[1]
     assert engine.weights == "second.cact"
     assert engine.name == "second.cact"
+
+
+def test_finetune_worker_marks_failed_on_system_exit(tmp_path, monkeypatch):
+    import sys
+    from types import ModuleType
+    from cactus.playground import server
+
+    ft_state = {"running": False, "step": "", "log": [], "checkpoint": None, "error": None}
+    monkeypatch.setattr(server, "_FT", ft_state)
+    monkeypatch.setattr(server, "_DOWNLOADS", tmp_path)
+
+    build_mod = ModuleType("cactus.model.build")
+    build_mod.build_main = lambda args: None
+    finetune_mod = ModuleType("cactus.model.finetune")
+    finetune_mod.DEFAULT_BASE = "base.safetensors"
+
+    def fail_no_examples(args, progress=None):
+        raise SystemExit("no usable examples fit in --max-len 1024 tokens")
+
+    finetune_mod.finetune_local = fail_no_examples
+    generate_mod = ModuleType("cactus.model.generate")
+    generate_mod.generate_dataset = lambda tools, samples, api_key=None, progress=None: [{"messages": []}]
+
+    monkeypatch.setitem(sys.modules, "cactus.model.build", build_mod)
+    monkeypatch.setitem(sys.modules, "cactus.model.finetune", finetune_mod)
+    monkeypatch.setitem(sys.modules, "cactus.model.generate", generate_mod)
+
+    server._finetune_worker("[]", "test-key", 1, engine=None)
+
+    assert ft_state["running"] is False
+    assert ft_state["step"] == "failed"
+    assert ft_state["error"] == "no usable examples fit in --max-len 1024 tokens"
+    assert ft_state["log"][-1] == "no usable examples fit in --max-len 1024 tokens"
