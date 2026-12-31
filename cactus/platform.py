@@ -92,22 +92,23 @@ class Platform:
         request = urllib.request.Request(url, data=data, method=method, headers=headers)
         for attempt in range(self.retries + 1):
             try:
-                with self._opener.open(request, timeout=self.timeout) as response:
-                    return response.status, dict(response.headers), response.read()
-            except urllib.error.HTTPError as error:
-                payload = error.read()
-                if error.code in (301, 302, 303, 307, 308):
-                    return error.code, dict(error.headers), payload
-                code, message, param, link = _parse_error(payload, error.code)
-                if error.code == 401 and not self.api_key:
-                    message, link = "set CACTUS_API_KEY to a key from the console", link or KEYS_URL
-                retry_after = _seconds(error.headers.get("Retry-After"))
-                if error.code == 429 and code == "rate_limited" and attempt < self.retries:
-                    time.sleep(max(retry_after, 1))
-                    continue
-                raise PlatformError(code, message, error.code, param, link, retry_after) from None
+                try:
+                    with self._opener.open(request, timeout=self.timeout) as response:
+                        return response.status, dict(response.headers), response.read()
+                except urllib.error.HTTPError as error:
+                    status, headers, payload = error.code, error.headers, error.read()
             except NETWORK_ERRORS as error:
                 raise PlatformError("network_error", str(getattr(error, "reason", error))) from None
+            if status in (301, 302, 303, 307, 308):
+                return status, dict(headers), payload
+            code, message, param, link = _parse_error(payload, status)
+            if status == 401 and not self.api_key:
+                message, link = "set CACTUS_API_KEY to a key from the console", link or KEYS_URL
+            retry_after = _seconds(headers.get("Retry-After"))
+            if status == 429 and code == "rate_limited" and attempt < self.retries:
+                time.sleep(max(retry_after, 1))
+                continue
+            raise PlatformError(code, message, status, param, link, retry_after)
         raise PlatformError("rate_limited", "the API kept answering 429", 429)
 
     def _call(self, method, path, body=None, params=None):
