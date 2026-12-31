@@ -181,8 +181,9 @@ def test_errors_carry_code_param_and_url(server, tmp_path):
 @pytest.mark.parametrize("reply", [
     b"",
     b"HTTP/1.1 200 OK\r\nContent-Length: 50\r\n\r\n{",
+    b"HTTP/1.1 500 Internal Server Error\r\nContent-Length: 50\r\n\r\n{",
     None,
-], ids=["dropped", "cut", "stalled"])
+], ids=["dropped", "cut", "cut_error", "stalled"])
 def test_a_lost_connection_is_a_platform_error(reply):
     from cactus.platform import Platform, PlatformError
 

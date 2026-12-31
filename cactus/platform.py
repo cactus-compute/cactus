@@ -95,7 +95,11 @@ class Platform:
                 with self._opener.open(request, timeout=self.timeout) as response:
                     return response.status, dict(response.headers), response.read()
             except urllib.error.HTTPError as error:
-                payload = error.read()
+                try:
+                    with error:
+                        payload = error.read()
+                except NETWORK_ERRORS as read_error:
+                    raise PlatformError("network_error", str(getattr(read_error, "reason", read_error))) from None
                 if error.code in (301, 302, 303, 307, 308):
                     return error.code, dict(error.headers), payload
                 code, message, param, link = _parse_error(payload, error.code)
