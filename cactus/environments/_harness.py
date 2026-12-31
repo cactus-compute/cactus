@@ -24,8 +24,16 @@ def _fold(value):
     return value
 
 
-def _key(call):
-    return json.dumps(_fold(call), sort_keys=True)
+def _key(call, properties):
+    # Keep the existing tolerance for enum labels and numeric spelling, but
+    # a copied message must retain the user's capitalization.
+    folded = _fold(call)
+    if isinstance(call, dict) and isinstance(call.get("arguments"), dict):
+        params = properties.get(folded.get("name"), {})
+        for name, value in call["arguments"].items():
+            if isinstance(value, str) and "enum" not in params.get(name, {}):
+                folded["arguments"][name] = value
+    return json.dumps(folded, sort_keys=True)
 
 
 def run_tests(module, min_confidence=0.0, verbose=True):
@@ -34,6 +42,8 @@ def run_tests(module, min_confidence=0.0, verbose=True):
     the production contract (act on a call only at or above the threshold,
     otherwise treat it as a refusal)."""
     agent = agent_for(module)
+    schemas = [fn._cactus_tool for fn in module.TOOLS]
+    properties = {s["name"].casefold(): s["parameters"]["properties"] for s in schemas}
     failures, critical_failures = [], []
     for case in module.TEST_CASES:
         agent.reset()
@@ -45,7 +55,7 @@ def run_tests(module, min_confidence=0.0, verbose=True):
         if got and response.get("confidence", 0.0) < min_confidence:
             got = []
         want = case["calls"]
-        ok = sorted(_key(c) for c in got) == sorted(_key(c) for c in want)
+        ok = sorted(_key(c, properties) for c in got) == sorted(_key(c, properties) for c in want)
         if not ok:
             failures.append(case)
             if case.get("critical"):
