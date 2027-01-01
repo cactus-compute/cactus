@@ -6,7 +6,7 @@ HELP = """usage: cactus <command> [options]
 
   run            run a checkpoint on a query (JAX, Needle 3)
   finetune       train a LoRA adapter on JSONL data
-  generate-data  synthesise training data via OpenRouter
+  generate-data  synthesise training data via OpenRouter or Xindu
   build          export a checkpoint (+ adapter) to a .cact archive
   platform       fine-tune, generate data and download models on cactuscompute.com
   download       needle3 | needle3.safetensors | <platform> | model-<id> | <org>/<repo>[/<file>.cact]
@@ -17,6 +17,16 @@ HELP = """usage: cactus <command> [options]
 
 cactus <command> --help for the options of one command.
 Check the readme for the rest."""
+
+
+def _generation_options(p, workers):
+    from ..model.generate import PROVIDERS
+
+    p.add_argument("--provider", choices=tuple(PROVIDERS), default="openrouter",
+                   help="Synthetic data provider (default: openrouter)")
+    p.add_argument("--model", help="Override the provider's generation model")
+    p.add_argument("--workers", type=int, default=workers,
+                   help="Concurrent generation requests (default: %(default)s)")
 
 
 def parser():
@@ -46,11 +56,8 @@ def parser():
     p.add_argument("--seed", type=int, default=0,
                    help="Random seed for LoRA init, validation split, and epoch shuffling")
     p.add_argument("--generate", type=int, default=0,
-                   help="Generate N extra examples via OpenRouter before training (0 = off)")
-    p.add_argument("--model", type=str, default="deepseek/deepseek-flash-latest",
-                   help="OpenRouter model for --generate")
-    p.add_argument("--workers", type=int, default=8,
-                   help="Concurrent OpenRouter requests when generating (default: 8)")
+                   help="Generate N extra examples before training (0 = off)")
+    _generation_options(p, workers=8)
     p.add_argument("--checkpoint-dir", type=str, default="checkpoints")
     p.add_argument("--out", type=str, default=None,
                    help="Output adapter path (.safetensors)")
@@ -60,9 +67,7 @@ def parser():
     p.add_argument("--augment", type=str, default=None, help="Existing JSONL to expand")
     p.add_argument("--num-samples", type=int, default=100)
     p.add_argument("--batch-size", type=int, default=25)
-    p.add_argument("--workers", type=int, default=16,
-                   help="Concurrent OpenRouter requests (default: 16)")
-    p.add_argument("--model", type=str, default="deepseek/deepseek-flash-latest")
+    _generation_options(p, workers=16)
     p.add_argument("--output", type=str, default=None)
 
     p = sub.add_parser("build")
