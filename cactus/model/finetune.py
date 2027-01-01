@@ -263,6 +263,7 @@ def finetune_local(args, progress=None):
     data_path = args.jsonl_path
     if getattr(args, "generate", 0):
         data_path = augment_jsonl(data_path, args.generate, model=getattr(args, "model", None),
+                                  provider=getattr(args, "provider", "openrouter"),
                                   workers=getattr(args, "workers", 8))
 
     params, config = load_checkpoint(base_path)

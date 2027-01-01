@@ -169,7 +169,17 @@ function togglePanel() {
 }
 
 var _pollTimer = null;
-var _ftRunning = false;
+var ftOptions = document.getElementById("ftOptions");
+
+function changeProvider() {
+  var xindu = document.getElementById("ftProvider").value === "xindu";
+  document.getElementById("ftModelField").hidden = !xindu;
+  document.getElementById("ftKeyLabel").textContent = xindu ? "Xindu API key" : "OpenRouter API key";
+  document.getElementById("ftKeyLink").href = xindu ? "https://xindu.xyz" : "https://openrouter.ai/keys";
+  var input = document.getElementById("ftApiKey");
+  input.value = "";
+  input.placeholder = xindu ? "Paste your Xindu key" : "sk-or-...";
+}
 
 function openFinetuneModal() {
   var tools = document.getElementById("tools").value.trim() || "[]";
@@ -181,7 +191,7 @@ function openFinetuneModal() {
 
 function closeModal(e) {
   if (e && e.target && e.target !== document.getElementById("modalOverlay")) return;
-  if (_ftRunning) return;
+  if (ftOptions.disabled) return;
   document.getElementById("modalOverlay").classList.remove("visible");
 }
 
@@ -202,7 +212,9 @@ function _resetModal() {
 
 async function startFinetune() {
   var apiKey = document.getElementById("ftApiKey").value.trim();
-  if (!apiKey) { showError("OpenRouter API key is required"); return; }
+  if (!apiKey) { showError("An API key is required"); return; }
+  var provider = document.getElementById("ftProvider").value;
+  var model = provider === "xindu" ? document.getElementById("ftModel").value : undefined;
   var tools = document.getElementById("tools").value.trim() || "[]";
   try { JSON.parse(tools); } catch (e) { showError("Invalid tools JSON"); return; }
   var samples = parseInt(document.getElementById("ftSamples").value, 10) || 200;
@@ -212,20 +224,20 @@ async function startFinetune() {
   btn.textContent = "Starting...";
   document.getElementById("modalCloseBtn").style.display = "none";
   document.getElementById("ftSteps").classList.add("visible");
-  _ftRunning = true;
+  ftOptions.disabled = true;
 
   try {
     var r = await fetch("/finetune", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ tools: tools, api_key: apiKey, samples: samples }),
+      body: JSON.stringify({ tools: tools, api_key: apiKey, samples: samples, provider: provider, model: model }),
     });
     var data = await r.json();
-    if (data.error) { showError(data.error); _ftRunning = false; _resetModal(); return; }
+    if (data.error) { showError(data.error); ftOptions.disabled = false; _resetModal(); return; }
     _pollTimer = setInterval(pollFinetune, 2000);
   } catch (e) {
     showError("Request failed: " + e.message);
-    _ftRunning = false;
+    ftOptions.disabled = false;
     _resetModal();
   }
 }
@@ -260,7 +272,7 @@ async function pollFinetune() {
     if (!data.running) {
       clearInterval(_pollTimer);
       _pollTimer = null;
-      _ftRunning = false;
+      ftOptions.disabled = false;
       document.getElementById("modalCloseBtn").style.display = "";
       if (data.step === "done") {
         document.querySelectorAll(".modal-step").forEach(function (s) {
@@ -286,7 +298,7 @@ async function pollFinetune() {
   } catch (e) {
     clearInterval(_pollTimer);
     _pollTimer = null;
-    _ftRunning = false;
+    ftOptions.disabled = false;
     document.getElementById("modalCloseBtn").style.display = "";
     showError("Lost connection to server");
     document.getElementById("ftStartBtn").textContent = "Retry";

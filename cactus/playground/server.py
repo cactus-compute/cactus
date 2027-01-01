@@ -65,7 +65,7 @@ def _log(msg):
         del _FT["log"][:-100]
 
 
-def _finetune_worker(tools_json, api_key, samples, engine):
+def _finetune_worker(tools_json, api_key, samples, engine, provider="openrouter", model=None):
     import types
     try:
         _FT.update(running=True, step="generating data", log=[], checkpoint=None, error=None)
@@ -75,7 +75,7 @@ def _finetune_worker(tools_json, api_key, samples, engine):
 
         tools = json.loads(tools_json)
         rows = generate_dataset(
-            tools, samples, api_key=api_key,
+            tools, samples, api_key=api_key, provider=provider, model=model,
             progress=lambda done, total: _log(f"generated {done}/{total}"))
         data_path = str(_DOWNLOADS / "needle_playground_data.jsonl")
         with open(data_path, "w", encoding="utf-8") as handle:
@@ -156,16 +156,22 @@ class _Handler(BaseHTTPRequestHandler):
                 if _FT["running"]:
                     self._send(200, json.dumps({"error": "a finetune is already running"}))
                     return
+                from ..model.generate import PROVIDERS
+
                 body = self._json_body()
+                provider = body.get("provider", "openrouter")
+                if provider not in PROVIDERS:
+                    self._send(200, json.dumps({"error": "Unknown data provider"}))
+                    return
                 api_key = (body.get("api_key") or "").strip()
                 if not api_key:
-                    self._send(200, json.dumps({"error": "OpenRouter API key is required"}))
+                    self._send(200, json.dumps({"error": "An API key is required"}))
                     return
                 tools = body.get("tools", "[]")
                 tools_json = tools if isinstance(tools, str) else json.dumps(tools)
                 samples = int(body.get("samples", 200))
                 threading.Thread(target=_finetune_worker,
-                                 args=(tools_json, api_key, samples, self.engine),
+                                 args=(tools_json, api_key, samples, self.engine, provider, body.get("model")),
                                  daemon=True).start()
                 self._send(200, json.dumps({"ok": True}))
             else:

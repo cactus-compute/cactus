@@ -162,13 +162,19 @@ def test_finetune_worker_marks_failed_on_system_exit(tmp_path, monkeypatch):
 
     finetune_mod.finetune_local = fail_no_examples
     generate_mod = ModuleType("cactus.model.generate")
-    generate_mod.generate_dataset = lambda tools, samples, api_key=None, progress=None: [{"messages": []}]
+
+    def generate_dataset(tools, samples, *, api_key, progress, provider, model):
+        assert (provider, model, api_key) == ("xindu", "gemini-4-argon", "test-key")
+        return [{"messages": []}]
+
+    generate_mod.generate_dataset = generate_dataset
 
     monkeypatch.setitem(sys.modules, "cactus.model.build", build_mod)
     monkeypatch.setitem(sys.modules, "cactus.model.finetune", finetune_mod)
     monkeypatch.setitem(sys.modules, "cactus.model.generate", generate_mod)
 
-    server._finetune_worker("[]", "test-key", 1, engine=None)
+    server._finetune_worker("[]", "test-key", 1, engine=None,
+                            provider="xindu", model="gemini-4-argon")
 
     assert ft_state["running"] is False
     assert ft_state["step"] == "failed"

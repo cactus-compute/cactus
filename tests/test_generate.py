@@ -1,5 +1,8 @@
-import json
 import importlib
+import io
+import json
+import urllib.request
+from concurrent.futures import Future
 
 import pytest
 
@@ -38,7 +41,7 @@ def test_generate_examples_attaches_tools(monkeypatch):
     from cactus.model import generate
 
     tools = [{"name": "f", "parameters": {"type": "object", "properties": {}}}]
-    monkeypatch.setattr(generate, "_openrouter",
+    monkeypatch.setattr(generate, "_generate_text",
                         lambda *a, **k: '[{"query":"q","reasoning":"r",'
                                         '"answers":[{"name":"f","arguments":{}}]}]')
     rows = generate.generate_examples(tools, n=1, api_key="test-key")
@@ -54,16 +57,61 @@ def test_generate_examples_requires_api_key(monkeypatch):
         generate.generate_examples([{"name": "f"}], n=1)
 
 
-def test_openrouter_url_can_be_overridden_from_environment(monkeypatch):
-    monkeypatch.setenv("OPENROUTER_URL", "https://gateway.example.test/v1/chat")
-    from cactus.model import generate
-    importlib.reload(generate)
+def _capture(monkeypatch, reply):
+    calls = []
 
-    try:
-        assert generate.OPENROUTER_URL == "https://gateway.example.test/v1/chat"
-    finally:
-        monkeypatch.delenv("OPENROUTER_URL", raising=False)
-        importlib.reload(generate)
+    def send(request, timeout):
+        calls.append(request)
+        return io.BytesIO(json.dumps(reply).encode())
+
+    monkeypatch.setattr(urllib.request, "urlopen", send)
+    return calls
+
+
+def test_openrouter_url_is_read_when_generating(monkeypatch):
+    from cactus.model import generate
+
+    calls = _capture(monkeypatch, {"choices": [{"message": {"content": "[]"}}]})
+    monkeypatch.setenv("OPENROUTER_URL", "https://gateway.example.test/v1/chat")
+    generate.generate_examples([], api_key="test-key")
+    assert calls[0].full_url == "https://gateway.example.test/v1/chat"
+    assert calls[0].get_header("Authorization") == "Bearer test-key"
+    assert json.loads(calls[0].data)["model"] == generate.DEFAULT_MODEL
+
+
+@pytest.mark.parametrize("reason", ["length", "content_filter", "error"])
+def test_rejects_unfinished_batches_even_if_the_array_parses(monkeypatch, reason):
+    from cactus.model import generate
+
+    choice = {"message": {"content": '[{"query":"partial","answers":[]}]'}}
+    reply = {"choices": [choice]}
+    if reason == "error":
+        reply["error"] = {"message": "private provider detail"}
+    else:
+        choice["finish_reason"] = reason
+    _capture(monkeypatch, reply)
+    with pytest.raises(RuntimeError, match="generation") as exc:
+        generate.generate_examples([], api_key="test-key")
+    assert "private provider detail" not in str(exc.value)
+
+
+def test_ready_batches_are_counted_before_requesting_more(monkeypatch):
+    from cactus.model import generate
+
+    submitted = []
+
+    class ReadyPool(generate.ThreadPoolExecutor):
+        def submit(self, fn, *args, **kwargs):
+            submitted.append(fn)
+            future = Future()
+            future.set_result(fn(*args, **kwargs))
+            return future
+
+    monkeypatch.setattr(generate, "ThreadPoolExecutor", ReadyPool)
+    monkeypatch.setattr(generate, "generate_examples", _unique_generator())
+    rows = generate.generate_dataset([], 4, batch_size=2, workers=2, api_key="fixture")
+    assert len(rows) == 4
+    assert len(submitted) == 2
 
 
 def _unique_generator():
@@ -139,3 +187,81 @@ def test_generating_data_needs_no_training_dependencies(monkeypatch):
     generate = importlib.import_module("cactus.model.generate")
 
     assert len(generate._parse_array('[{"query":"q","answers":[]}]')) == 1
+
+
+@pytest.mark.parametrize("name,endpoint", [
+    ("gpt-6.3-astra", "responses"),
+    ("claude-opus-5-6", "chat/completions"),
+    ("gemini-4-argon", "chat/completions"),
+])
+def test_xindu_generation_uses_its_own_key_and_model(monkeypatch, name, endpoint):
+    from cactus.model import generate
+
+    monkeypatch.setenv("OPENROUTER_URL", "https://other.example.test/v1/chat/completions")
+    monkeypatch.setenv("OPENROUTER_API_KEY", "other-key")
+    monkeypatch.setenv("XINDU_API_KEY", " xindu-test ")
+    text = '[{"query":"lights","answers":[]}]'
+    if endpoint == "responses":
+        reply = {"status": "completed", "error": None, "output": [
+            {"type": "reasoning", "summary": []},
+            {"type": "message", "content": [{"type": "output_text", "text": text}]},
+        ]}
+    else:
+        reply = {"error": None, "choices": [{"finish_reason": "stop", "message": {"content": text}}]}
+    calls = _capture(monkeypatch, reply)
+    rows = generate.generate_examples([], provider="xindu", model=name)
+    assert [row["query"] for row in rows] == ["lights"]
+    request, = calls
+    assert request.full_url == "https://xindu.xyz/v1/" + endpoint
+    assert request.get_header("Authorization") == "Bearer xindu-test"
+    assert not request.has_header("Http-referer")
+    payload = json.loads(request.data)
+    assert payload["model"] == name
+    messages = payload["input" if endpoint == "responses" else "messages"]
+    assert [m["role"] for m in messages] == ["system", "user"]
+
+
+def test_xindu_rejects_incomplete_responses(monkeypatch):
+    from cactus.model import generate
+
+    _capture(monkeypatch, {"status": "incomplete", "output": []})
+    with pytest.raises(RuntimeError, match="stopped"):
+        generate.generate_examples([], provider="xindu", api_key="test-only")
+
+
+@pytest.mark.parametrize("provider,variable,other", [
+    ("xindu", "XINDU_API_KEY", "OPENROUTER_API_KEY"),
+    ("openrouter", "OPENROUTER_API_KEY", "XINDU_API_KEY"),
+])
+def test_wrong_key_stops_before_submitting(monkeypatch, provider, variable, other):
+    from cactus.model import generate
+
+    monkeypatch.setenv(variable, "  ")
+    monkeypatch.setenv(other, "other-key")
+    calls = _capture(monkeypatch, {})
+    with pytest.raises(RuntimeError, match=variable):
+        generate.generate_dataset([], 1, provider=provider)
+    assert not calls
+
+
+def test_generate_data_cli_keeps_openrouter_default_and_passes_xindu_to_augment(tmp_path, monkeypatch):
+    from cactus.cli.parser import parser
+    from cactus.model import generate
+
+    cli = parser()
+    assert cli.parse_args(["finetune", "data.jsonl"]).provider == "openrouter"
+    assert cli.parse_args(["generate-data"]).provider == "openrouter"
+    monkeypatch.setenv("XINDU_API_KEY", "test-only")
+    seed = tmp_path / "seed.jsonl"
+    seed.write_text(json.dumps({"tools": [{"name": "f"}], "query": "seed", "answers": []}))
+    out = tmp_path / "out.jsonl"
+    sample = '[{"query":"new","answers":[]}]'
+    calls = _capture(monkeypatch, {"status": "completed", "output": [
+        {"type": "message", "content": [{"type": "output_text", "text": sample}]},
+    ]})
+    generate.generate_main(cli.parse_args([
+        "generate-data", "--provider", "xindu", "--augment", str(seed),
+        "--output", str(out), "--num-samples", "1",
+    ]))
+    assert [json.loads(line)["query"] for line in out.read_text().splitlines()] == ["seed", "new"]
+    assert json.loads(calls[0].data)["model"] == "gpt-6.3-astra"

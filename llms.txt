@@ -218,7 +218,9 @@ agent = cactus.Cactus(weights="my.cact", tools=[...])
 agent.run("...")
 ```
 
-Options: `finetune --lora-rank 16 --lora-alpha 32 --lr 1e-4 --batch-size 16 --max-len 1024 --val-split 0.1 --checkpoint <base.safetensors> --checkpoint-dir <dir> --out <adapter.safetensors> --generate <n> --model <id> --workers <n>`; `--model` defaults to `deepseek/deepseek-flash-latest`, `--workers` defaults to `8`, and `--checkpoint-dir` defaults to `checkpoints`. `--generate` synthesizes extra examples through the configured OpenRouter endpoint before training. `build --upload` (with `CACTUS_HF_REPO=<you>/<model>`).
+Options: `finetune --lora-rank 16 --lora-alpha 32 --lr 1e-4 --batch-size 16 --max-len 1024 --val-split 0.1 --checkpoint <base.safetensors> --checkpoint-dir <dir> --out <adapter.safetensors> --generate <n> --provider <id> --model <id> --workers <n>`; the OpenRouter model defaults to `deepseek/deepseek-flash-latest`, `--workers` defaults to `8`, and `--checkpoint-dir` defaults to `checkpoints`. `--generate` synthesizes extra examples with the selected provider before training. `build --upload` (with `CACTUS_HF_REPO=<you>/<model>`).
+
+Both `generate-data` and `finetune --generate` use `--provider openrouter` and `OPENROUTER_API_KEY` by default. `OPENROUTER_URL` overrides the full Chat Completions URL. For `--provider xindu`, set `XINDU_API_KEY` (https://xindu.xyz). The default `gpt-6.3-astra` uses Responses. Select `--model claude-opus-5-6` or `--model gemini-4-argon` for Chat Completions.
 
 Whistle fine-tunes the same way: LoRA on the frozen base, merged at export, 4-bit. Data is three JSONL files, training, validation and test, one clip per line, the audio path relative to the file; a `language` outside `en de fr es it nl pl` adds that language:
 

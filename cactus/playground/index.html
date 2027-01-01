@@ -74,21 +74,43 @@
   </main>
 
   <div class="modal-overlay" id="modalOverlay" onclick="closeModal(event)">
-    <div class="modal" onclick="event.stopPropagation()">
+    <div class="modal" role="dialog" aria-labelledby="ftTitle" onclick="event.stopPropagation()">
       <div class="modal-header">
-        <span class="modal-title">Finetune on your tools</span>
-        <button class="modal-close" id="modalCloseBtn" onclick="closeModal()">&times;</button>
+        <span class="modal-title" id="ftTitle">Finetune on your tools</span>
+        <button class="modal-close" id="modalCloseBtn" aria-label="Close" onclick="closeModal()">&times;</button>
       </div>
       <div class="modal-body">
-        <p class="modal-note">We generate tool-calling data for the tools in the sidebar with OpenRouter, LoRA-finetune the base model, and merge + export a tuned <span class="mono">.cact</span> you can download and run.</p>
-        <div class="modal-field">
-          <label class="modal-label">OpenRouter API Key</label>
-          <input type="password" id="ftApiKey" class="modal-input" placeholder="sk-or-..." autocomplete="off" spellcheck="false">
-        </div>
-        <div class="modal-field">
-          <label class="modal-label">Synthetic examples</label>
-          <input type="number" id="ftSamples" class="modal-input modal-input-sm" value="200" min="25" step="25">
-        </div>
+        <p class="modal-note">The selected provider gets your tool schemas to generate training examples. API charges may apply. Cactus then trains locally and exports a <span class="mono">.cact</span> file.</p>
+        <fieldset id="ftOptions" class="modal-options">
+          <div class="modal-row">
+            <div class="modal-field">
+              <label for="ftProvider" class="modal-label">Data provider</label>
+              <select id="ftProvider" class="modal-input" onchange="changeProvider()">
+                <option value="openrouter">OpenRouter</option>
+                <option value="xindu">Xindu</option>
+              </select>
+            </div>
+            <div class="modal-field">
+              <label for="ftSamples" class="modal-label">Synthetic examples</label>
+              <input type="number" id="ftSamples" class="modal-input modal-input-sm" value="200" min="25" step="25">
+            </div>
+          </div>
+          <div id="ftModelField" class="modal-field" hidden>
+            <label for="ftModel" class="modal-label">Generation model</label>
+            <select id="ftModel" class="modal-input">
+              <option value="gpt-6.3-astra">GPT-6.3 Astra</option>
+              <option value="claude-opus-5-6">Claude Opus 5.6</option>
+              <option value="gemini-4-argon">Gemini 4 Argon</option>
+            </select>
+          </div>
+          <div class="modal-field">
+            <div class="modal-credential">
+              <label for="ftApiKey" id="ftKeyLabel" class="modal-label">OpenRouter API key</label>
+              <a id="ftKeyLink" href="https://openrouter.ai/keys" target="_blank" rel="noreferrer">Get API key <span aria-hidden="true">↗</span></a>
+            </div>
+            <input type="password" id="ftApiKey" class="modal-input" placeholder="sk-or-..." autocomplete="off" spellcheck="false">
+          </div>
+        </fieldset>
         <div class="modal-steps" id="ftSteps">
           <div class="modal-step" data-step="generating data"><span class="step-dot"></span>Generating data</div>
           <div class="modal-step" data-step="training"><span class="step-dot"></span>Training</div>
