@@ -374,7 +374,15 @@ textarea::placeholder { color: var(--muted-foreground); }
 
 .modal-body { padding: 20px; overflow-y: auto; display: flex; flex-direction: column; gap: 16px; }
 .modal-note { font-size: 13px; color: var(--muted-foreground); line-height: 1.5; }
-.modal-field { display: flex; flex-direction: column; gap: 6px; }
+.modal-options { border: 0; min-width: 0; display: grid; gap: 16px; }
+.modal-row { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; }
+.modal-field { min-width: 0; display: flex; flex-direction: column; gap: 6px; }
+.modal-field[hidden] { display: none; }
+.modal-credential { display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap; }
+.modal-credential a { padding: 5px 0; margin: -5px 0; font-size: 13px; color: var(--foreground); text-underline-offset: 3px; }
+.modal-options:disabled { opacity: 0.72; }
+.modal-options select { cursor: pointer; }
+.modal-options :focus-visible { outline: 2px solid var(--foreground); outline-offset: 2px; }
 .modal-label { font-size: 13px; font-weight: 500; color: var(--muted-foreground); }
 
 .modal-input {
@@ -501,6 +509,8 @@ textarea::placeholder { color: var(--muted-foreground); }
   .result-section { flex: 1; min-height: 0; }
   .modal { max-width: none; max-height: none; height: 100%; border-radius: 0; }
   .modal-overlay { padding: 0; }
+  .modal-body { flex: 1; }
+  .modal-input { font-size: 16px; height: 42px; }
 }
 
 @media (max-width: 480px) {

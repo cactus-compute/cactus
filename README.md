@@ -83,6 +83,19 @@ The `[mlx]` extra also retains the existing MLX training backend.
 If you installed the earlier standalone `cactus-mlx` wheel, uninstall it before
 installing this release. Its Python imports move from `cactus_mlx` to `cactus.mlx`.
 
+## Generate tool examples
+
+OpenRouter is the default for `cactus generate-data` and `cactus finetune --generate`.
+For Xindu, [get an API key](https://xindu.xyz), set `XINDU_API_KEY` and select it explicitly.
+
+```bash
+cactus generate-data --provider xindu --tools tools.json --num-samples 25 --output examples.jsonl
+```
+
+The playground offers the same choice under **Finetune on your tools**.
+The selected provider receives the tool schemas and may charge for generation.
+Local inference does not use a generation provider.
+
 ## Documentation
 
 - [Python API and CLI](https://cactuscompute.com/blog/needle-python-docs)
