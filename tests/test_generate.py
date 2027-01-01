@@ -54,16 +54,63 @@ def test_generate_examples_requires_api_key(monkeypatch):
         generate.generate_examples([{"name": "f"}], n=1)
 
 
-def test_openrouter_url_can_be_overridden_from_environment(monkeypatch):
-    monkeypatch.setenv("OPENROUTER_URL", "https://gateway.example.test/v1/chat")
-    from cactus.model import generate
-    importlib.reload(generate)
+def _capture(monkeypatch, reply):
+    import io
+    import urllib.request
 
-    try:
-        assert generate.OPENROUTER_URL == "https://gateway.example.test/v1/chat"
-    finally:
-        monkeypatch.delenv("OPENROUTER_URL", raising=False)
-        importlib.reload(generate)
+    calls = []
+
+    def send(request, timeout):
+        calls.append(request)
+        return io.BytesIO(json.dumps(reply).encode())
+
+    monkeypatch.setattr(urllib.request, "urlopen", send)
+    return calls
+
+
+def test_openrouter_url_is_read_when_generating(monkeypatch):
+    from cactus.model import generate
+
+    calls = _capture(monkeypatch, {"choices": [{"message": {"content": "[]"}}]})
+    monkeypatch.setenv("OPENROUTER_URL", "https://gateway.example.test/v1/chat")
+    generate.generate_examples([], api_key="test-key")
+    assert calls[0].full_url == "https://gateway.example.test/v1/chat"
+
+
+@pytest.mark.parametrize("reason", ["length", "content_filter", "error"])
+def test_rejects_unfinished_batches_even_if_the_array_parses(monkeypatch, reason):
+    from cactus.model import generate
+
+    choice = {"message": {"content": '[{"query":"partial","answers":[]}]'}}
+    reply = {"choices": [choice]}
+    if reason == "error":
+        reply["error"] = {"message": "private provider detail"}
+    else:
+        choice["finish_reason"] = reason
+    _capture(monkeypatch, reply)
+    with pytest.raises(RuntimeError, match="generation") as exc:
+        generate.generate_examples([], api_key="test-key")
+    assert "private provider detail" not in str(exc.value)
+
+
+def test_ready_batches_are_counted_before_requesting_more(monkeypatch):
+    from concurrent.futures import Future
+    from cactus.model import generate
+
+    submitted = []
+
+    class ReadyPool(generate.ThreadPoolExecutor):
+        def submit(self, fn, *args, **kwargs):
+            submitted.append(fn)
+            future = Future()
+            future.set_result(fn(*args, **kwargs))
+            return future
+
+    monkeypatch.setattr(generate, "ThreadPoolExecutor", ReadyPool)
+    monkeypatch.setattr(generate, "generate_examples", _unique_generator())
+    rows = generate.generate_dataset([], 4, batch_size=2, workers=2, api_key="fixture")
+    assert len(rows) == 4
+    assert len(submitted) == 2
 
 
 def _unique_generator():

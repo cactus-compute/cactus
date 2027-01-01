@@ -4,9 +4,7 @@ import os
 import urllib.request
 from concurrent.futures import ThreadPoolExecutor
 
-OPENROUTER_URL = os.environ.get(
-    "OPENROUTER_URL", "https://openrouter.ai/api/v1/chat/completions"
-)
+OPENROUTER_URL = "https://openrouter.ai/api/v1/chat/completions"
 DEFAULT_MODEL = "deepseek/deepseek-flash-latest"
 
 _GEN_SYSTEM = (
@@ -37,14 +35,21 @@ Rules:
 def _openrouter(messages, model, api_key, temperature=0.9):
     payload = json.dumps({"model": model, "messages": messages,
                           "temperature": temperature}).encode("utf-8")
-    request = urllib.request.Request(OPENROUTER_URL, data=payload, headers={
+    url = os.environ.get("OPENROUTER_URL", OPENROUTER_URL)
+    request = urllib.request.Request(url, data=payload, headers={
         "Authorization": "Bearer " + api_key,
         "Content-Type": "application/json",
         "HTTP-Referer": "https://github.com/cactus-compute/cactus",
         "X-Title": "cactus",
     })
     with urllib.request.urlopen(request, timeout=180) as response:
-        return json.loads(response.read().decode("utf-8"))["choices"][0]["message"]["content"]
+        reply = json.load(response)
+    if reply.get("error") is not None:
+        raise RuntimeError("data generation failed")
+    choice = reply["choices"][0]
+    if choice.get("finish_reason") in ("length", "content_filter"):
+        raise RuntimeError("data generation stopped before the batch was complete")
+    return choice["message"]["content"]
 
 
 def _parse_array(text):
@@ -113,7 +118,9 @@ def generate_dataset(tools, num_samples, model=DEFAULT_MODEL, batch_size=25,
                 except Exception as exc:
                     failed += 1
                     print(f"  {'failed':<9} {exc}", flush=True)
-                if len(rows) < num_samples and submitted < max_submissions:
+            # Count every ready result before ordering another paid batch.
+            if len(rows) < num_samples:
+                for _ in range(min(len(done), max_submissions - submitted)):
                     _submit()
             done_count = min(len(rows), num_samples)
             if progress:
